@@ -7750,10 +7750,11 @@ function formatPageRange(total, page, pageSize) {
       const context = this._cloud?.context();
       const jobs = this._settingsSaveJobs ||= [];
       const last = jobs.at(-1);
-      const sameContext = last && last !== this._settingsSaveActive && last.client === this._cloud && last.settings.lang === settings.lang
+      const dictionaryView = this._cloudDictionaryView;
+      const sameContext = last && last !== this._settingsSaveActive && last.client === this._cloud && last.dictionaryView === dictionaryView && last.settings.lang === settings.lang
         && (!context || ['epoch', 'profile', 'token', 'language', 'assignmentVersion'].every(key => last.context?.[key] === context[key]));
       if (sameContext) last.settings = settings;
-      else jobs.push({ settings, client: this._cloud, context });
+      else jobs.push({ settings, client: this._cloud, context, dictionaryView });
       this.pendingSettingsSaves = jobs.length;
       this._settingsSaveBeforeUnload ||= event => {
         if (!this.pendingSettingsSaves) return;
@@ -7791,7 +7792,7 @@ function formatPageRange(total, page, pageSize) {
             const plain = await this.prepareSettingsSaveSnapshot(job.settings);
             if (job.client) {
               if (!job.client.permissionsCurrent(job.context)) throw new Error('The account or language changed before these settings were saved. Keep this tab open and export your settings.');
-              if (!await this.cloudPersist(plain)) throw new Error(this.cloudStorageError || 'Local settings could not be saved.');
+              if (!await this.cloudPersist(plain, job.dictionaryView)) throw new Error(this.cloudStorageError || 'Local settings could not be saved.');
             } else if (window.OfflineStore?.setSettings) await window.OfflineStore.setSettings(plain);
             this._settingsSaveJobs.shift();
             this.pendingSettingsSaves = this._settingsSaveJobs.length;

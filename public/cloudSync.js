@@ -190,61 +190,70 @@
         && profile.clipboard === String(payload.editorClipboard || '')
         && equal(profile.dictionaries[payload.lang]?.entries || [], payload.dictionary || []);
     }
-    saveLocal(payload, contextLanguage = payload.lang, { captured = false } = {}) {
+    saveLocal(payload, contextLanguage = payload.lang, { captured = false, dictionaryView } = {}) {
       const requested = this.context();
       // UI saves already own a detached snapshot. Direct callers retain the
       // immediate capture contract so later input mutations cannot leak in.
       const snapshot = captured ? payload : copy(payload);
       const key = this.hintKey(requested) + ':' + contextLanguage;
-      if (captured && this.pendingLocalJob?.captured && this.pendingLocalJob.key === key && !this.pendingLocalJob.started) {
+      if (captured && this.pendingLocalJob?.captured && this.pendingLocalJob.key === key && this.pendingLocalJob.dictionaryView === dictionaryView && !this.pendingLocalJob.started) {
         this.pendingLocalJob.payload = snapshot;
         return this.pendingLocalJob.operation;
       }
-      const job = { key, payload: snapshot, started: false, captured };
+      const job = { key, payload: snapshot, started: false, captured, dictionaryView };
       this.localSaveCount = (this.localSaveCount || 0) + 1;
       const operation = this.localQueue.catch(() => {}).then(() => {
         job.started = true;
         if (this.pendingLocalJob === job) this.pendingLocalJob = null;
         if (!this.current(requested)) return;
-        return this.saveLocalNow(job.payload, contextLanguage);
+        return this.saveLocalNow(job.payload, contextLanguage, dictionaryView);
       }).finally(() => { this.localSaveCount--; });
       job.operation = operation;
       this.pendingLocalJob = job;
       this.localQueue = operation;
       return operation;
     }
-    async saveLocalNow(payload, contextLanguage) {
+    mergeLocalDictionary(profile, language, visible, entries) {
+      const dictionary = profile.dictionaries[language] ||= newDictionary();
+      if (equal(dictionary.entries, visible)) {
+        replaceEntries(dictionary, entries);
+      } else if (!equal(entries, visible)) {
+        const combined = this.merge.merge({ entries: visible, tombstones: [], revision: 0 }, entries, { entries: dictionary.entries, tombstones: [], revision: 0 });
+        if (combined.conflicts.length) throw new Error('This dictionary changed in another tab. Export your current settings to preserve this draft, then reload before retrying.');
+        replaceEntries(dictionary, combined.entries);
+      }
+    }
+    async saveLocalNow(payload, contextLanguage, dictionaryView) {
       const ctx = this.context();
       const observed = this.state.profiles[ctx.profile];
+      if (dictionaryView && (dictionaryView.profile !== ctx.profile || dictionaryView.language !== contextLanguage)) throw new Error('The displayed Dictionary belongs to a different account or language.');
+      const entries = payload.dictionary || [];
       await this.update((state, profile) => {
         // A language switch may already be queued. Never put the old dictionary
         // into a new language, even when Vue watchers finish out of order.
         if (profile.settings.lang !== contextLanguage) return;
         profile.settings = mergeSettings(observed.settings, preferences(payload), profile.settings);
         if (String(payload.editorClipboard || '') !== observed.clipboard) profile.clipboard = String(payload.editorClipboard || '');
-        if (contextLanguage) {
-          const dictionary = profile.dictionaries[contextLanguage] ||= newDictionary();
-          const prior = observed.dictionaries[contextLanguage]?.entries || [];
-          if (!equal(dictionary.entries, prior)) {
-            const combined = this.merge.merge({ entries: prior, tombstones: [], revision: 0 }, payload.dictionary || [], { entries: dictionary.entries, tombstones: [], revision: 0 });
-            if (combined.conflicts.length) throw new Error('This dictionary changed in another tab. Export your current settings to preserve this draft, then reload before retrying.');
-            replaceEntries(dictionary, combined.entries);
-          } else replaceEntries(dictionary, payload.dictionary || []);
-        }
+        if (contextLanguage) this.mergeLocalDictionary(profile, contextLanguage, dictionaryView?.entries || observed.dictionaries[contextLanguage]?.entries || [], entries);
       }, ctx, false);
+      // Later snapshots of this same view may intentionally undo this edit.
+      // Rows received from another tab belong to its own view until rendered.
+      if (dictionaryView) dictionaryView.entries = entries;
       const latest = this.state.profiles[ctx.profile];
       if (!equal(latest.settings, preferences(payload)) || !equal(latest.dictionaries[contextLanguage]?.entries || [], payload.dictionary || [])) this.notify();
       else this.notifiedDictionary = JSON.stringify([ctx.profile, contextLanguage, latest.dictionaries[contextLanguage]?.localVersion || 0]);
       this.schedule();
     }
-    async selectLanguage(language, payload, oldLanguage) {
+    async selectLanguage(language, payload, oldLanguage, dictionaryView) {
       if (this.localSaveCount) await this.localQueue;
+      if (dictionaryView && (dictionaryView.profile !== this.state.activeProfile || dictionaryView.language !== oldLanguage)) throw new Error('The displayed Dictionary belongs to a different account or language.');
       this.closeSocket();
       this.epoch++;
       const ctx = this.context();
+      const previousEntries = dictionaryView?.entries || this.state.profiles[ctx.profile].dictionaries[oldLanguage]?.entries || [];
       await this.update((state, profile) => {
         if (oldLanguage && profile.settings.lang === oldLanguage) {
-          replaceEntries(profile.dictionaries[oldLanguage] ||= newDictionary(), copy(payload.dictionary || []));
+          this.mergeLocalDictionary(profile, oldLanguage, previousEntries, copy(payload.dictionary || []));
         }
         profile.settings = { ...preferences(payload), lang: language };
         if (profile.unassignedDictionary?.length && language) {
@@ -650,7 +659,7 @@
           d.revision = remote.revision;
           if (!result.upserts.length && !result.deletedIds.length) d.syncedLocalVersion = d.localVersion || 0;
           if (mutationId && d.pendingWrite?.request.mutationId === mutationId) d.pendingWrite = null;
-        }, ctx, false);
+        }, ctx);
       } finally { this.onWork({ key: 'dictionary', label: 'Updating Dictionary entries', active: false }); }
       const hints = this.hints(ctx);
       if (hints) this.rememberHints({ ...hints, dictionaryRevision: remote.revision }, ctx);

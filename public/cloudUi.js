@@ -89,6 +89,11 @@
         const settings = window.CloudSync.completeSettings(snapshot.settings);
         const oldUser = this.cloudUser || {}, nextUser = snapshot.user || {};
         const nextProfile = snapshot.profileId || nextUser.id || 'guest';
+        if (Object.hasOwn(snapshot, 'dictionary')) {
+          // Keep the rows actually presented to this editor separate from its
+          // mutable inputs. A background download may finish before autosave.
+          this._cloudDictionaryView = { profile: nextProfile, language: settings.lang, entries: clone(snapshot.dictionary) };
+        }
         const scopeChanged = this.cloudSignedIn !== snapshot.signedIn || this.lang !== settings.lang
           || (this.cloudProfileId || oldUser.id || 'guest') !== nextProfile
           || ['id', 'language', 'assignmentVersion', 'role', 'isAdmin'].some(key => oldUser[key] !== nextUser[key]);
@@ -222,10 +227,10 @@
         this._cloud.schedule(0);
         return true;
       },
-      async cloudPersist(payload) {
+      async cloudPersist(payload, dictionaryView) {
         if (this._cloudApplying) return true;
         try {
-          await this._cloud.saveLocal(payload, payload.lang, { captured: true });
+          await this._cloud.saveLocal(payload, payload.lang, { captured: true, dictionaryView });
           this.cloudStorageError = '';
           return true;
         } catch (error) {
@@ -244,7 +249,7 @@
         this._cloudApplying = true;
         this.cloudLanguageSwitching = true;
         try {
-          await this._cloud.selectLanguage(language, this.cloudPayload(), previous);
+          await this._cloud.selectLanguage(language, this.cloudPayload(), previous, this._cloudDictionaryView);
           await this.cloudApply(this._cloud.snapshot());
           if (this.cloudStorageError.startsWith('Could not switch language:')) this.cloudStorageError = '';
           return true;

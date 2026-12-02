@@ -174,6 +174,26 @@ test('skipping an unchanged restore preserves another tab\'s newer durable edits
   assert.deepEqual(store.state.profiles.guest.recovery, remote.profiles.guest.recovery);
 });
 
+test('a queued edit to a partial Dictionary preserves newly received rows and deletes only the visible row removed by the editor', async () => {
+  const store = startupStore(), h = startupHarness(store, startupLegacy(store.state));
+  await h.start();
+  const { e } = h;
+  e.dictionary[0].replace = 'My correction';
+  e.dictionary.splice(1, 1);
+  e.scheduleSettingsSave();
+  const received = { _id: 'new', find: 'Lightning', replace: 'New shared target', alts: [], tlnote: '' };
+  await e._cloud.update((_state, profile) => {
+    profile.dictionaries.Thai.entries.push(received);
+    profile.dictionaries.Thai.localVersion++;
+  }, e._cloud.context(), false);
+  await e.cloudApply(e._cloud.snapshot());
+  assert.equal(await e.flushScheduledSettingsSave(), true);
+  const rows = store.state.profiles.guest.dictionaries.Thai.entries;
+  assert.deepEqual(rows.map(row => row._id), ['fire', 'new']);
+  assert.equal(rows[0].replace, 'My correction');
+  assert.deepEqual(rows[1], received);
+});
+
 test('an unchanged restored UI cannot skip a queued operation captured in another account epoch', async () => {
   const store = startupStore(), original = plain(store.state), h = startupHarness(store, startupLegacy(store.state)); await h.start();
   h.e.scheduleSettingsSave(); h.e._cloud.epoch++;
@@ -443,12 +463,16 @@ test('offline test Dictionary edits never enter settings jobs or cloud payloads,
   assert.equal(e.pendingSettingsSaves, 0); assert.equal(state.writes.length, 0);
   assert.equal(e.cloudPayload().dictionary[0].replace, 'Fire target');
   assert.equal(e.settingsSavePayload().dictionary[0].alts.length, 0);
-  const incoming = e._cloud.snapshot(); incoming.dictionary[0].replace = 'Remote correction';
-  await e.cloudApply(incoming);
+  await e._cloud.update((_state, profile) => {
+    const dictionary = profile.dictionaries.Thai;
+    dictionary.entries[0].replace = 'Remote correction';
+    dictionary.localVersion++;
+  }, e._cloud.context(), false);
+  await e.cloudApply(e._cloud.snapshot());
   assert.equal(e.dictionary[0].replace, 'Temporary correction');
   assert.equal(e.cloudPayload().dictionary[0].replace, 'Remote correction');
   e.ctEndTestDictionary(); e.ctOfflineTest = false;
-  e.scheduleSettingsSave(); assert.equal(state.writes.length, 0, 'restoring identical normal rows does not queue a write');
+  e.scheduleSettingsSave(); assert.equal(e.pendingSettingsSaves, 0, 'restoring identical normal rows does not queue a write');
   e.dictionary[0].replace = 'Real correction'; e.scheduleSettingsSave(); await e.flushScheduledSettingsSave();
   assert.equal(state.state.profiles.guest.dictionaries.Thai.entries[0].replace, 'Real correction');
   assert.equal(state.state.profiles.guest.dictionaries.Thai.entries[0].alts.length, 0);

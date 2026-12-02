@@ -239,6 +239,38 @@ function seedAPI(api, { remote = dictionary([word()]), remoteSettings = settings
   api.dictionaries.set('Thai', clone(remote));
 }
 
+test('a settings change on a fresh origin preserves the downloaded Dictionary while TM bootstraps', async t => {
+  const h = await harness(t, { legacy: payload([]) });
+  seedAPI(h.api);
+  const enteredTM = deferred(), finishTM = deferred();
+  h.client.syncSharedResource = () => { enteredTM.resolve(); return finishTM.promise; };
+  const login = h.client.acceptLogin({ token: 'token-alice', user: user(), expiresAt: Date.now() + 86400000 });
+  await enteredTM.promise;
+  try {
+    const visible = h.changes.findLast(change => Object.hasOwn(change, 'dictionary')).dictionary;
+    await h.client.saveLocal(payload(visible, { theme: 'dark' }));
+  } finally { finishTM.resolve(); }
+  await login;
+  await h.client.sync();
+  assert.deepEqual(h.api.dictionaries.get('Thai'), dictionary([word()]));
+  assert.deepEqual(h.client.snapshot().dictionary, [word()]);
+  assert.equal(h.api.calls.some(call => call.method === 'PATCH'), false);
+});
+
+test('switching languages from a stale empty tab preserves the Thai Dictionary restored in the other tab', async t => {
+  const state = authenticatedState({ local: [], base: dictionary([], 0) });
+  const first = await harness(t, { state });
+  const second = await harness(t, { store: first.store, api: first.api });
+  seedAPI(first.api);
+  const stale = second.client.snapshot().dictionary;
+  await first.client.sync();
+  await second.client.selectLanguage('French', payload(stale, { lang: 'French' }), 'Thai');
+  await second.client.sync();
+  assert.deepEqual(second.store.state.profiles.alice.dictionaries.Thai.entries, [word()]);
+  assert.deepEqual(first.api.dictionaries.get('Thai'), dictionary([word()]));
+  assert.equal(first.api.writes('/v1/dictionaries/Thai').length, 0);
+});
+
 function xhrHarness(t) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'XMLHttpRequest'), requests = [];
   class FakeXHR {
