@@ -32,6 +32,16 @@ The current StatDescription frontend uses IndexedDB v22 and requires API schema 
 
 PoE1 and PoE2 use the same dictionary for a given language, with a **PoE1 / PoE2 / All** selector on each entry. Existing entries apply to All. The current game's entry overrides an All entry with the same normalized main Find, including its alternates. Other-game entries remain visible with a yellow warning but do not supply autocomplete, highlights, keyword replacements, terminology checks or matches-first ordering. Find/keyword identifiers may repeat across games; internal entry IDs remain unique. Scope travels with the entry through synchronization, settings import/export, conflict resolution and history restoration. Settings and Regex rules are personal to each account. Manager access covers shared language work; it does not expose another account's personal preferences or Regex rules. Translation collaboration separates each game, source version, and language. Account changes detach the current collaboration session; pending work retains the account and version that created it. Continue exporting translated ZIPs as portable copies of your work.
 
+## Switching between editor addresses
+
+Opening the poemaid.com mirror leaves the Pages site's data in the original browser profile. Sign in again with the same account on the mirror and open the same game, language and version to see work already accepted by the API. A file marked **Saved** on the old site can still be waiting to upload.
+
+- **Online work.** Save completed edits on the original site and let pending uploads finish. Check a recent translation on the mirror before continuing there. The original tab remains the place to finish any unsent drafts or resolve an upload conflict.
+- **Offline StatDescription work.** Use **Export** on the original site for committed translations. On the mirror, open the matching original ZIP with the same language and import decisions, then use **Import Translated**. Drafts, local history and unresolved local Dropped copies stay with the original site. [StatDescription transfer steps](import_workflow.md#c-move-your-work-between-pcs--share-with-others-import-translated)
+- **Private ClientText workbooks.** On the original site, use **Download recovery backup** for each workbook you want to move. On the mirror, choose **Offline → ClientText → Restore a recovery backup** to restore the originals, saved work, stored drafts and history. [Local workbook recovery](clienttext_local_workbooks.md#recovery-and-backup)
+
+If the original site is temporarily unreachable, keep its browser profile and site data. An already-open editor tab may still be able to export. Otherwise, return to the original address when access resumes to recover work stored there.
+
 ## Sign In and Get Assigned
 
 1. Open **Settings → Cloud backup → Back up with Google** and choose your Google account. If a popup cannot open, sign-in uses a page redirect.

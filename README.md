@@ -2,6 +2,8 @@
 
 Desktop-first browser-based editor for `StatDescriptions.zip` (stat description translation files).
 
+Open [SDEditor](https://sdeditor.pages.dev/) or the [poemaid.com mirror](https://sdeditor.poemaid.com/). Both addresses use the same team accounts. Your browser keeps drafts, private workbooks, and pending uploads at the address where you created them. [Moving work between editor addresses](docs/cloud_backup.md#switching-between-editor-addresses)
+
 ## Platform Support
 
 SDEditor supports desktop and laptop browsers with a keyboard and mouse or trackpad. As of October 1, 2026, mobile phone and tablet support is discontinued.
