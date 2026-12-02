@@ -66,6 +66,72 @@ test('a teammate advancing the same source still synchronizes the retained local
   } finally { globalThis.OfflineStore = oldStore; }
 });
 
+test('the queue reconciles an exact Origin and clears an obsolete empty import without advancing', async () => {
+  const methods = SDTeams.mixin.methods, obsolete = { ...archive, baselineId: 'obsolete', zipHash: 'b'.repeat(64) };
+  const checkpoints = [
+    { id: 'empty', baselineId: obsolete.baselineId, archive: obsolete, parentBaselineId: 'stale' },
+    { id: 'matched', baselineId: archive.baselineId, archive, parentBaselineId: 'stale' },
+  ];
+  const origin = { baselineId: archive.baselineId, zipHash: archive.zipHash, roomId: 'origin', archive };
+  const state = { queuedMerge: true, head: null, origin };
+  const order = [], oldStore = globalThis.OfflineStore;
+  globalThis.OfflineStore = { listSDTeamBranchCheckpoints: async () => checkpoints, putSDTeamBranchView: async () => {},
+    ackSDTeamBranchCheckpoint: async (_scope, id) => order.push('ack:' + id) };
+  try {
+    const client = { request: async requestPath => { assert.match(requestPath, /^\/v1\/sd-team-branch\?/); return state; } };
+    const vm = { sdTeamBranchVisible: true, _cloud: client, sdTeamPolicy: {}, sdTeamRequestContext: () => ({ scope, client, current: () => true }),
+      sdTeamQueuedSaved: async checkpoint => { order.push('check:' + checkpoint.id); return {}; },
+      sdTeamMergeQueued: async (checkpoint, target) => { assert.equal(target, origin); order.push('merge:' + checkpoint.id); } };
+    await methods.sdTeamDrain.call(vm);
+    assert.deepEqual(order, ['check:empty', 'ack:empty', 'merge:matched', 'ack:matched']);
+    assert.deepEqual(vm.sdTeamCheckpoints, []);
+    assert.equal(vm.sdTeamSyncError, '');
+  } finally { globalThis.OfflineStore = oldStore; }
+});
+
+test('a queued draft or recoverable submission prevents automatic acknowledgment', async () => {
+  const methods = SDTeams.mixin.methods, oldStore = globalThis.OfflineStore;
+  const checkpoint = { baselineId: archive.baselineId }, saved = { 'file.txt': { translations: ['Saved'] } };
+  const draft = { state: 'active' };
+  let drafts = [draft], submissions = [];
+  globalThis.OfflineStore = {
+    getVersionWorkspace: async localScope => ({ sourceHash: localScope.sourceHash, staged: { Thai: saved } }),
+    listTranslationDrafts: async localScope => { assert.equal(localScope.profile, scope.accountId); return drafts; },
+    listSaveSubmissions: async () => submissions,
+  };
+  try {
+    const request = { scope, current: () => true };
+    await assert.rejects(methods.sdTeamQueuedSaved.call({}, checkpoint, request), /drafts or recovery/);
+    drafts = []; submissions = [{}];
+    await assert.rejects(methods.sdTeamQueuedSaved.call({}, checkpoint, request), /drafts or recovery/);
+    submissions = [];
+    assert.deepEqual(await methods.sdTeamQueuedSaved.call({}, checkpoint, request), saved);
+  } finally { globalThis.OfflineStore = oldStore; }
+});
+
+test('Keep on this device confirms during a background drain and shows progress until local retention completes', async () => {
+  const methods = SDTeams.mixin.methods, order = [];
+  let finishDrain;
+  const done = new Promise(resolve => { finishDrain = resolve; });
+  const vm = { sdTeamSyncConflict: true, sdTeamCheckpoints: [{ id: 'queued' }], _sdTeamDrain: { done },
+    sdTeamRequestContext: () => ({ scope, current: () => true }),
+    appConfirm: async () => { order.push('confirm'); return true; },
+    managedLoadLocal: async () => order.push('reload'), sdTeamRefresh: () => order.push('refresh') };
+  const oldStore = globalThis.OfflineStore;
+  globalThis.OfflineStore = { ackSDTeamBranchCheckpoint: async () => order.push('keep') };
+  try {
+    const keep = methods.sdTeamKeepLocal.call(vm);
+    await Promise.resolve();
+    assert.deepEqual(order, ['confirm']);
+    assert.equal(vm.sdTeamKeepingLocal, true);
+    finishDrain();
+    await keep;
+    assert.deepEqual(order, ['confirm', 'keep', 'reload', 'refresh']);
+    assert.equal(vm.sdTeamKeepingLocal, false);
+    assert.deepEqual(vm.sdTeamCheckpoints, []);
+  } finally { globalThis.OfflineStore = oldStore; }
+});
+
 test('online import hydrates the predecessor before capturing its exact sequence', async () => {
   const source = { id: 'team-v6', baselineId: 'baseline-v6', roomId: 'room-v6', sequence: 12 };
   const order = [], client = { request: async () => { order.push('read-branch'); return { head: source }; } };

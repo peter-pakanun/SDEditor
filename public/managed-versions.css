@@ -146,6 +146,8 @@
 .sdTeamEntryLinks .versionActions { margin-top: 7px; }
 .sdTeamLink { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--ui-border); border-radius: 6px; font-size: 13px; }
 .sdTeamLink > span { align-self: center; }
+.sdTeamLocalProgress { display: inline-flex; align-items: center; gap: 8px; color: var(--ui-muted); }
+.sdTeamLocalProgress .browserWorkSpinner { flex: none; }
 .sdTeamLink li { overflow-wrap: anywhere; }
 .sdTeamOriginals { padding-bottom: 12px; }
 .sdTeamOriginals ul { list-style: none; margin: 0 0 12px; padding: 0; max-height: 320px; overflow: auto; }

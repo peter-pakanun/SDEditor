@@ -403,7 +403,11 @@
         <p v-else class="versionMuted">{{ lane.title === 'Origin' ? 'No published source for this team.' : 'No team advance yet.' }}</p>
         </section></div>
         <p v-else class="versionMuted">Import a StatDescriptions ZIP to start this team’s source history.</p>
-        <div v-if="sdTeamSyncConflict" class="versionActions sdTeamLink"><button @click="sdTeamKeepLocal" :disabled="sdTeamBusy">Keep queued versions on this device</button><button v-if="sdTeamBranch?.head" @click="sdTeamOpenVersion(sdTeamBranch.head)" :disabled="sdTeamBusy">Open team head</button></div>
+        <div v-if="sdTeamSyncConflict || sdTeamKeepingLocal" class="versionActions sdTeamLink">
+          <button type="button" @click="sdTeamKeepLocal" :disabled="sdTeamBusy">Keep queued versions on this device</button>
+          <button v-if="sdTeamSharedNode" type="button" @click="sdTeamOpenVersion(sdTeamSharedNode)" :disabled="sdTeamBusy">{{ sdTeamBranch.head ? 'Open team head' : 'Open shared Origin' }}</button>
+          <span v-if="sdTeamKeepingLocal" class="sdTeamLocalProgress" role="status"><span class="browserWorkSpinner" aria-hidden="true"></span>Keeping queued versions on this device…</span>
+        </div>
         <p v-if="sdTeamBranch?.originAhead" class="versionMuted">Origin has a newer version. The team can continue from its current source.</p>
         <div v-if="sdTeamReconcileResult" class="sdTeamLink" aria-live="polite">
           <span v-if="sdTeamReconcileResult.copied">{{ sdTeamReconcileResult.copied }} Saved files reconciled.</span>

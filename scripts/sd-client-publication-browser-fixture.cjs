@@ -34,6 +34,9 @@ async function run() {
     store.registerIdentity({ sub: 'fixture-admin', email: 'admin@fixture.example', name: 'Fixture administrator' });
     store.registerIdentity({ sub: 'fixture-thai', email: 'thai@fixture.example', name: 'Fixture Thai' });
     store.assignLanguage('fixture-admin', 'fixture-thai', 'Thai');
+    for (const account of ['fixture-admin', 'fixture-thai']) {
+        store.writeSettings(account, { baseRevision: 0, mutationId: randomUUID(), settings: { lang: 'Thai', inlineEditor: false } });
+    }
     const diagnostics = [], api = createApp({ config, store, oauthProvider: null, logger: { error: (...args) => diagnostics.push(args), warn() {} } });
     const content = api.locals.content, collaboration = api.locals.collaboration;
     const apiServer = createServer(api); api.locals.collaborationRealtime.attach(apiServer);
@@ -116,7 +119,7 @@ async function run() {
                 originalWrites.push(request.method());
         });
         await page.goto(origin + '/?cloudApi=' + encodeURIComponent(apiOrigin), { waitUntil: 'domcontentloaded' });
-        await page.waitForFunction(() => window.__sdFixtureApp?.offlineStoreReady && window.__sdFixtureApp?._cloud?.state, { timeout: 30000 });
+        await page.waitForFunction(() => window.__sdFixtureApp?.startupReady && window.__sdFixtureApp?.offlineStoreReady && window.__sdFixtureApp?._cloud?.state);
         await page.evaluate(async ({ secret }) => {
             const vm = window.__sdFixtureApp, response = await fetch('/fixture/session', { method: 'POST', headers: { 'X-Fixture-Key': secret } });
             await vm._cloud.acceptLogin(await response.json()); await vm.cloudApply(vm._cloud.snapshot());
@@ -188,6 +191,96 @@ async function run() {
         assert.deepEqual(collaboration.file(oldRoom, path('carry')), oldSaved, 'Promotion preserves predecessor Saved work and history');
         assert.equal((await page.evaluate(() => window.__sdFixtureApp._ctStore.listRequests(window.__sdFixtureApp.ctRequestScope()))).filter(row => row.payload.kind === 'promotion').length, 0);
         published.version = content.publicVersion(content.version(published.version.id, 'fixture-admin'));
+        const translatorContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+        const translator = await translatorContext.newPage(), translatorErrors = [];
+        translator.on('pageerror', error => translatorErrors.push(error.message));
+        await translator.goto(origin + '/?cloudApi=' + encodeURIComponent(apiOrigin), { waitUntil: 'domcontentloaded' });
+        await translator.waitForFunction(() => window.__sdFixtureApp?.startupReady && window.__sdFixtureApp?.offlineStoreReady && window.__sdFixtureApp?._cloud?.state);
+        await translator.evaluate(async key => {
+            const vm = window.__sdFixtureApp;
+            const session = await fetch('/fixture/session?account=translator', { method: 'POST', headers: { 'X-Fixture-Key': key } });
+            await vm._cloud.acceptLogin(await session.json());
+            await vm.cloudApply(vm._cloud.snapshot());
+            vm.lang = 'Thai'; vm.needsInitialSettings = false; vm.showSetting = false;
+            await vm.saveSettings(); await OfflineStore.setMigratedFromSingleVersion(true);
+            await vm.activateGameVersion('poe2', { checkMigration: false });
+            vm.confirmProceedByTypingYes = async () => true;
+            vm.appAlert = message => { window.__sdTeamAlert = String(message); };
+            await vm.showVersionChooser();
+        }, secret);
+        const shared = content.sdTeamBranches.get({ game: 'poe2', language: 'Thai' }, 'fixture-thai');
+        assert.equal(shared.origin?.versionId, published.version.id);
+        await translator.waitForFunction(id => window.__sdFixtureApp.sdTeamBranch?.origin?.versionId === id, published.version.id, { timeout: 10000 })
+            .catch(async error => {
+                const state = await translator.evaluate(() => {
+                    const vm = window.__sdFixtureApp;
+                    return { game: vm.gameVersion, language: vm.lang, assignment: vm.cloudUser?.language, access: vm.managedCatalogAccess,
+                        scope: vm.sdTeamScope, branch: vm.sdTeamBranch, policy: vm.sdTeamPolicy, error: vm.sdTeamCatalogError };
+                });
+                throw new Error(error.message + '\n' + JSON.stringify(state) + '\n' + translatorErrors.join('\n'));
+            });
+        const queueWorkspace = ({ rawZip, archive, filepath, translation }) => translator.evaluate(async options => {
+            const vm = window.__sdFixtureApp, scope = vm.sdTeamScope;
+            const zip = new File([new Uint8Array(options.rawZip)], 'Queued.zip', { type: 'application/zip' });
+            const parsed = await SDClientPublication.parse(zip, { game: scope.game, language: scope.language, JSZip });
+            const prepared = await SDClientPublication.prepare(parsed, [], { game: scope.game, language: scope.language, canonicalArchive: options.archive });
+            const source = [...prepared.files.values()], sourceHash = options.archive.baselineId;
+            const local = { accountId: scope.accountId, game: scope.game, branchId: scope.branchId, sourceHash };
+            const workspace = { sourceHash, workspaceOrigin: 'local', importArchive: prepared.archive, descs: [], status: {} };
+            WorkspaceState.initializeWorkspace(workspace, { ...local, source, language: scope.language });
+            if (options.translation) WorkspaceState.stageTranslation(workspace, { filepath: options.filepath, translations: [options.translation] },
+                scope.language, { source });
+            await OfflineStore.saveSourceWorkspaceWithRevisions(source, workspace, [], local,
+                { archive: prepared.archive, source, rawSource: parsed.rawSource },
+                { ...scope, id: crypto.randomUUID(), parentBaselineId: 'older-starting-source', baselineId: sourceHash, archive: prepared.archive,
+                    zipHash: prepared.archive.zipHash, zipSize: prepared.archive.zipSize, originalZip: zip, name: 'Queued fixture copy', createdAt: Date.now() });
+            await vm.managedLoadLocal();
+            await vm.sdTeamDrain();
+        }, { rawZip: [...rawZip], archive, filepath, translation });
+        const queuedOnly = process.argv.includes('--queued-team');
+        const queuedPath = path(queuedOnly ? 'recall' : 'carry');
+        const queuedTarget = queuedOnly ? 'Saved from the queued browser' : 'Accepted authored carry';
+        await queueWorkspace({ rawZip: bytes, archive, filepath: queuedPath, translation: queuedTarget });
+        await translator.waitForFunction(() => !window.__sdFixtureApp.sdTeamCheckpoints.length && !window.__sdFixtureApp.sdTeamSyncError);
+        assert.equal(content.sdTeamBranches.get({ game: 'poe2', language: 'Thai' }, 'fixture-thai').head, null);
+        assert.deepEqual(collaboration.file(newRoom, queuedPath).translations, [queuedTarget]);
+        const diverged = await zipBytes([...incoming, file('queued-only', 'Queued only', undefined)]);
+        const divergedArchive = (await parseArchive(diverged, { expectedGame: 'poe2' })).archive;
+        await queueWorkspace({ rawZip: diverged, archive: divergedArchive, filepath: path('queued-only'), translation: 'Saved on this device' });
+        const keepQueued = translator.getByRole('button', { name: 'Keep queued versions on this device', exact: true });
+        await keepQueued.waitFor({ state: 'visible' });
+        await translator.getByRole('button', { name: 'Open shared Origin', exact: true }).waitFor({ state: 'visible' });
+        await translator.evaluate(() => {
+            const vm = window.__sdFixtureApp, load = vm.managedLoadLocal;
+            vm.managedLoadLocal = async function () {
+                if (vm.sdTeamKeepingLocal) await new Promise(resolve => { window.__finishKeepingQueued = resolve; });
+                return load();
+            };
+        });
+        await keepQueued.focus();
+        await translator.keyboard.press('Enter');
+        const keepDialog = translator.getByRole('alertdialog', { name: 'Keep versions on this device?' });
+        await keepDialog.waitFor({ state: 'visible' });
+        await keepDialog.getByRole('button', { name: 'Keep on this device', exact: true }).click();
+        const keepProgress = translator.getByRole('status').filter({ hasText: 'Keeping queued versions on this device…' });
+        await keepProgress.waitFor({ state: 'visible' });
+        for (const theme of ['light', 'grey', 'dark', 'modern-dark']) {
+            await translator.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+            assert.equal(await keepProgress.locator('.browserWorkSpinner').isVisible(), true, theme);
+        }
+        await translator.waitForFunction(() => typeof window.__finishKeepingQueued === 'function');
+        await translator.evaluate(() => window.__finishKeepingQueued());
+        await keepProgress.waitFor({ state: 'hidden' });
+        const retained = await translator.evaluate(async sourceHash => {
+            const { accountId, game, branchId, language } = window.__sdFixtureApp.sdTeamScope;
+            return (await OfflineStore.getVersionWorkspace({ accountId, game, branchId, sourceHash }, language)).staged[language];
+        }, divergedArchive.baselineId);
+        assert.deepEqual(retained[path('queued-only')].translations, ['Saved on this device']);
+        if (queuedOnly) {
+            assert.deepEqual(translatorErrors, [], 'No unhandled translator browser errors');
+            console.log('Queued team reconciliation and Keep on this device progress passed.');
+            return;
+        }
         await page.evaluate(async ({ version, group }) => { const vm = window.__sdFixtureApp; await vm.ctOpenGroup(version, group, 'Thai'); }, { version: published.version, group: published });
         await page.waitForFunction(() => window.__sdFixtureApp.sourceLoaded && !window.__sdFixtureApp.managedVersionBusy);
         await page.evaluate(async filepath => {
@@ -253,24 +346,6 @@ async function run() {
         assert.equal(await dialog.locator('#sdRecallTarget-0').inputValue(), 'Accepted authored carry', 'Historical Saved work takes precedence over ZIP target');
         await dialog.getByRole('button', { name: 'Close', exact: true }).click();
         assert.deepEqual(errors, [], 'No unhandled browser errors');
-        const translatorContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
-        const translator = await translatorContext.newPage(), translatorErrors = [];
-        translator.on('pageerror', error => translatorErrors.push(error.message));
-        await translator.goto(origin + '/?cloudApi=' + encodeURIComponent(apiOrigin), { waitUntil: 'domcontentloaded' });
-        await translator.waitForFunction(() => window.__sdFixtureApp?.offlineStoreReady && window.__sdFixtureApp?._cloud?.state);
-        await translator.evaluate(async key => {
-            const vm = window.__sdFixtureApp;
-            const session = await fetch('/fixture/session?account=translator', { method: 'POST', headers: { 'X-Fixture-Key': key } });
-            await vm._cloud.acceptLogin(await session.json());
-            await vm.cloudApply(vm._cloud.snapshot());
-            vm.lang = 'Thai'; vm.needsInitialSettings = false; vm.showSetting = false;
-            await vm.saveSettings(); await OfflineStore.setMigratedFromSingleVersion(true);
-            await vm.activateGameVersion('poe2', { checkMigration: false });
-            vm.confirmProceedByTypingYes = async () => true;
-            vm.appAlert = message => { window.__sdTeamAlert = String(message); };
-            await vm.showVersionChooser();
-        }, secret);
-        await translator.waitForFunction(id => window.__sdFixtureApp.sdTeamBranch?.origin?.versionId === id, published.version.id);
         await translator.getByRole('button', { name: 'Open working version', exact: true }).focus();
         await translator.keyboard.press('Enter');
         await translator.waitForFunction(id => window.__sdFixtureApp.sourceIdentity === id && !window.__sdFixtureApp.sdTeamBusy, archive.baselineId);

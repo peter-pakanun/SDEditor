@@ -12,6 +12,7 @@
   const copy = value => JSON.parse(JSON.stringify(value));
   const pendingError = delay => Object.assign(new Error('The team’s original ZIP is being uploaded. The advance will retry automatically.'), { retryAfterMs: delay || 1200 });
   const transient = error => error?.retryAfterMs || !error?.status || error.status === 408 || error.status === 429 || error.status >= 500;
+  const queuedReview = message => Object.assign(new Error(message), { status: 409 });
 
   function branchFields(scope) {
     const { game, branchId, language, logicalKey } = scope;
@@ -39,7 +40,7 @@
     if (checkpoint.adoptExisting || (checkpoint.parentBaselineId || '') !== (parent?.baselineId || '')
       || checkpoint.parentHeadId && checkpoint.parentHeadId !== state.head?.id
       || checkpoint.parentOriginVersionId && (state.head || checkpoint.parentOriginVersionId !== state.origin?.versionId)) {
-      throw Object.assign(new Error('The team advanced from a different source. Open the team head to review the current version. This import remains on this device.'), { code: 'SD_TEAM_HEAD_CHANGED', status: 409 });
+      throw Object.assign(new Error('The team advanced from a different source. Open the shared version to review the current source. This import remains on this device.'), { code: 'SD_TEAM_HEAD_CHANGED', status: 409 });
     }
     if (checkpoint.needsParentReview || Number.isSafeInteger(checkpoint.parentSequence) && checkpoint.parentSequence !== parent?.sequence) {
       throw Object.assign(new Error('Accepted predecessor translations changed. Open the working version to review them before importing again. This import remains on this device.'),
@@ -62,7 +63,7 @@
     data: () => ({ sdTeamBranch: null, sdTeamPolicy: null, sdTeamCheckpoints: [], sdTeamOriginals: [], sdTeamOriginalsCursor: null,
       sdTeamOriginalsLoaded: false, sdTeamOriginalsBusy: false, sdTeamBusy: false, sdTeamActionError: '', sdTeamSyncError: '',
       sdTeamCatalogError: '', sdTeamOriginalsError: '', sdTeamReconcileResult: null, sdTeamReconcileError: '',
-      sdTeamSyncConflict: false, sdTeamReconcileBusy: false, sdTeamRestoreSource: null }),
+      sdTeamSyncConflict: false, sdTeamKeepingLocal: false, sdTeamReconcileBusy: false, sdTeamRestoreSource: null }),
     computed: {
       sdTeamScope() {
         const accountId = this.cloudUser?.id, language = this.cloudCanAccessAllLanguages ? this.lang : this.cloudUser?.language;
@@ -81,8 +82,9 @@
           { title: 'Team branch', nodes: this.sdTeamGraphRows.filter(node => node.type !== 'origin') }];
       },
       sdTeamWorkingNode() { return this.sdTeamCheckpoints.at(-1) || predecessor(this.sdTeamBranch); },
+      sdTeamSharedNode() { return predecessor(this.sdTeamBranch); },
       sdTeamEarlierLocalVersions() {
-        const shown = new Set(this.sdTeamGraphRows.map(node => node.baselineId));
+        const shown = new Set(this.sdTeamGraphRows.filter(node => node.type !== 'origin').map(node => node.baselineId));
         return (this.localVersions || []).filter(version => version.hasSource && !version.groupId && !shown.has(version.sourceHash));
       },
       sdTeamLinkedSaveKey() {
@@ -111,6 +113,7 @@
         this.sdTeamActionError = '';
         this.sdTeamSyncError = '';
         this.sdTeamSyncConflict = false;
+        this.sdTeamKeepingLocal = false;
         this.sdTeamCatalogError = '';
         this.sdTeamOriginalsError = '';
         this.sdTeamReconcileResult = null;
@@ -141,6 +144,7 @@
         this._sdTeamRequests = null;
         this._sdTeamRefresh = null;
         this._sdTeamDrain = null;
+        this._sdTeamKeepLocalRequest = null;
         this._sdTeamOriginalsLoad = null;
         clearTimeout(this._sdTeamRetry);
       },
@@ -271,48 +275,79 @@
           originalZip: file, name: name || file?.name || 'StatDescriptions.zip', createdAt: Date.now() };
       },
       async sdTeamDrain() {
-        if (!this.sdTeamBranchVisible || this._sdTeamDrain || !this._cloud || root.navigator?.onLine === false) return;
+        if (!this.sdTeamBranchVisible || this._sdTeamDrain || this._sdTeamKeepLocalRequest || !this._cloud || root.navigator?.onLine === false) return;
         const request = this.sdTeamRequestContext();
-        const { scope, client, signal, current } = request;
+        const { scope, client, signal, current: inScope } = request;
+        const current = request.current = () => inScope() && !this._sdTeamKeepLocalRequest;
+        let finish;
+        request.done = new Promise(resolve => { finish = resolve; });
         this._sdTeamDrain = request;
         clearTimeout(this._sdTeamRetry);
         let completed = false;
         try {
-          let checkpoints = await root.OfflineStore.listSDTeamBranchCheckpoints(scope);
+          const checkpoints = await root.OfflineStore.listSDTeamBranchCheckpoints(scope);
           if (!current()) return;
           this.sdTeamCheckpoints = checkpoints;
           if (!checkpoints.length) { this.sdTeamSyncError = ''; this.sdTeamSyncConflict = false; return; }
           let state = await client.request(branchPath(scope), { signal });
           for (const checkpoint of checkpoints) {
             if (!current()) return;
+            this.sdTeamBranch = state;
             let body = checkpoint.advanceBody, remoteChanged = false;
-            if (!checkpoint.advanceBody && state.head?.baselineId !== checkpoint.baselineId) {
-              // Reject a changed parent before uploading a potentially large ZIP.
-              advanceBody(scope, checkpoint, '', state);
-            }
-            if (!body) {
-              if (state.head?.baselineId !== checkpoint.baselineId
-                && (!await this.sdTeamEnsureOriginal(checkpoint.archive, request) || !current())) return;
-              const room = await this.sdTeamSyncCheckpointRoom(checkpoint, request);
-              if (!room || !current()) return;
-              remoteChanged = room.remoteChanged;
+            let mergedIntoOrigin = false;
+            try {
+              if (!body && !checkpoint.adoptExisting && !state.head && state.queuedMerge && matchesOriginal(state.origin, checkpoint.archive)) {
+                await this.sdTeamMergeQueued(checkpoint, state.origin, request);
+                if (!current()) return;
+                mergedIntoOrigin = true;
+              } else {
+                if (!body && state.head?.baselineId !== checkpoint.baselineId) {
+                  // Check the predecessor before uploading the ZIP.
+                  advanceBody(scope, checkpoint, '', state);
+                  if (!await this.sdTeamEnsureOriginal(checkpoint.archive, request) || !current()) return;
+                }
+                if (!body) {
+                  const room = await this.sdTeamSyncCheckpointRoom(checkpoint, request);
+                  if (!room || !current()) return;
+                  remoteChanged = room.remoteChanged;
+                  state = await client.request(branchPath(scope), { signal });
+                  if (!current()) return;
+                  if (state.head?.baselineId !== checkpoint.baselineId) {
+                    body = advanceBody(scope, checkpoint, room.id, state);
+                    await root.OfflineStore.updateSDTeamBranchCheckpoint(scope, checkpoint.id, { advanceBody: body, remoteChanged });
+                  }
+                }
+                if (!current()) return;
+                if (body) state = await client.request('/v1/sd-team-branch/advance', { method: 'POST', body, signal });
+              }
+            } catch (error) {
+              if (!current() || error.code !== 'SD_TEAM_HEAD_CHANGED') throw error;
               state = await client.request(branchPath(scope), { signal });
               if (!current()) return;
-              if (state.head?.baselineId !== checkpoint.baselineId) {
-                body = advanceBody(scope, checkpoint, room.id, state);
-                await root.OfflineStore.updateSDTeamBranchCheckpoint(scope, checkpoint.id, { advanceBody: body, remoteChanged });
+              this.sdTeamBranch = state;
+              const target = predecessor(state);
+              if (!target || checkpoint.adoptExisting) throw error;
+              if (matchesOriginal(target, checkpoint.archive)) {
+                if (!state.queuedMerge) throw error;
+                await this.sdTeamMergeQueued(checkpoint, target, request);
+                mergedIntoOrigin = !state.head;
+                remoteChanged = true;
+              } else {
+                const saved = await this.sdTeamQueuedSaved(checkpoint, request);
+                if (!current()) return;
+                if (Object.keys(saved).length) throw error;
               }
             }
             if (!current()) return;
-            if (body) state = await client.request('/v1/sd-team-branch/advance', { method: 'POST', body, signal });
-            if (!current()) return;
-            if (state.head?.baselineId === checkpoint.baselineId) {
+            if (mergedIntoOrigin || state.head?.baselineId === checkpoint.baselineId) {
               const descendants = (await root.OfflineStore.listSDTeamBranchCheckpoints(scope)).filter(item => item.parentCheckpointId === checkpoint.id && !item.advanceBody);
               for (const child of descendants) {
                 if (!current()) return;
-                const parent = { ...(child.parentHeadId == null ? { parentHeadId: state.head.id } : {}),
-                  ...(child.parentSequence == null ? { parentSequence: state.head.sequence } : {}),
-                  ...(child.needsParentReview == null ? { needsParentReview: !!(remoteChanged || checkpoint.remoteChanged) } : {}) };
+                const parent = mergedIntoOrigin
+                  ? { ...(child.needsParentReview == null ? { needsParentReview: true } : {}) }
+                  : { ...(child.parentHeadId == null ? { parentHeadId: state.head.id } : {}),
+                    ...(child.parentSequence == null ? { parentSequence: state.head.sequence } : {}),
+                    ...(child.needsParentReview == null ? { needsParentReview: !!(remoteChanged || checkpoint.remoteChanged) } : {}) };
                 if (Object.keys(parent).length) await root.OfflineStore.updateSDTeamBranchCheckpoint(scope, child.id, parent);
                 const loadedChild = checkpoints.find(item => item.id === child.id);
                 if (loadedChild) Object.assign(loadedChild, parent);
@@ -335,6 +370,7 @@
           this.sdTeamSyncConflict = error.status === 409 && !transient(error);
           if (transient(error)) this._sdTeamRetry = setTimeout(() => this.sdTeamDrain(), Math.max(1000, error.retryAfterMs || 10000));
         } finally {
+          finish();
           if (this._sdTeamDrain === request) {
             this._sdTeamDrain = null;
             if (completed && this.sdTeamCheckpoints.length) queueMicrotask(() => this.sdTeamDrain());
@@ -342,21 +378,101 @@
         }
       },
       async sdTeamKeepLocal() {
-        if (!this.sdTeamSyncConflict || this.sdTeamBusy || this._sdTeamDrain) return;
-        const { scope, current } = this.sdTeamRequestContext();
+        if (!this.sdTeamSyncConflict || this.sdTeamBusy) return;
+        const request = this.sdTeamRequestContext(), { scope, current } = request;
+        const checkpoints = this.sdTeamCheckpoints.slice();
+        this._sdTeamKeepLocalRequest = request;
         this.sdTeamBusy = true;
         try {
           if (!await this.appConfirm('Keep the queued versions on this device and stop their team advances? You can reopen their Saved work and original ZIPs under Earlier workspace versions.',
             { title: 'Keep versions on this device?', confirmLabel: 'Keep on this device' }) || !current()) return;
-          for (const checkpoint of this.sdTeamCheckpoints) await root.OfflineStore.ackSDTeamBranchCheckpoint(scope, checkpoint.id);
+          this.sdTeamKeepingLocal = true;
+          await this._sdTeamDrain?.done;
+          for (const checkpoint of checkpoints) {
+            if (!current()) return;
+            await root.OfflineStore.ackSDTeamBranchCheckpoint(scope, checkpoint.id);
+          }
           if (!current()) return;
-          this.sdTeamCheckpoints = [];
+          this.sdTeamCheckpoints = this.sdTeamCheckpoints.filter(checkpoint => !checkpoints.some(kept => kept.id === checkpoint.id));
           this.sdTeamSyncError = '';
           this.sdTeamSyncConflict = false;
           await this.managedLoadLocal();
-          this.sdTeamRefresh();
         } catch (error) { if (current()) this.sdTeamActionError = error.message || String(error); }
-        finally { if (current()) this.sdTeamBusy = false; }
+        finally {
+          if (this._sdTeamKeepLocalRequest === request) this._sdTeamKeepLocalRequest = null;
+          if (current()) {
+            this.sdTeamBusy = false;
+            this.sdTeamKeepingLocal = false;
+            this.sdTeamRefresh();
+          }
+        }
+      },
+      async sdTeamQueuedSaved(checkpoint, request) {
+        const { scope, current } = request, store = root.OfflineStore;
+        const localScope = { accountId: scope.accountId, game: scope.game, branchId: scope.branchId, sourceHash: checkpoint.baselineId };
+        const editing = () => this.sourceIdentity === checkpoint.baselineId && !this.activeContentGroup
+          && (this.editorSessionActive || this._pendingSaves?.snapshot().jobs.length);
+        if (editing()) throw Object.assign(new Error('Waiting for local editing to finish.'), { retryAfterMs: 3000 });
+        const [workspace, drafts, submissions] = await Promise.all([
+          store.getVersionWorkspace(localScope, scope.language),
+          store.listTranslationDrafts({ ...localScope, profile: scope.accountId, language: scope.language }),
+          store.listSaveSubmissions?.({ ...localScope, language: scope.language }),
+        ]);
+        if (!current()) return null;
+        if (editing()) throw Object.assign(new Error('Waiting for local editing to finish.'), { retryAfterMs: 3000 });
+        if (!workspace || workspace.sourceHash !== checkpoint.baselineId) {
+          throw queuedReview('The queued team workspace is unavailable. Open its original version to recover it.');
+        }
+        if (drafts.length || submissions?.length || Object.keys(workspace.dropped?.[scope.language] || {}).length
+          || Object.keys(workspace.droppedConflicts?.[scope.language] || {}).length
+          || Object.values(workspace.invalidTranslationArchive || {}).some(item => item.language === scope.language && item.sourceHash === checkpoint.baselineId)) {
+          throw queuedReview('The queued version has drafts or recovery work to review. Open the copy on this device to continue.');
+        }
+        return workspace.staged?.[scope.language] || {};
+      },
+      async sdTeamMergeQueued(checkpoint, target, request) {
+        const { scope, client, signal, current } = request;
+        const saved = await this.sdTeamQueuedSaved(checkpoint, request);
+        if (!current() || !Object.keys(saved).length) return;
+        const localScope = { accountId: scope.accountId, game: scope.game, branchId: scope.branchId, sourceHash: checkpoint.baselineId };
+        const baseline = await root.OfflineStore.getImportedBaseline(checkpoint.baselineId, localScope);
+        if (!current()) return;
+        if (baseline?.archive?.baselineId !== checkpoint.baselineId) throw queuedReview('The original ZIP for the queued version is unavailable.');
+        const originals = new Map(baseline.source.map(file => [file.filepath, file]));
+        const conflicts = [], encoder = new TextEncoder();
+        let batch = [], batchBytes = 0;
+        const send = async () => {
+          const result = await client.request('/v1/sd-team-branch/merge-queued', { method: 'POST', signal,
+            body: { ...branchFields(scope), baselineId: checkpoint.baselineId, roomId: target.roomId, checkpointId: checkpoint.id, files: batch } });
+          conflicts.push(...result.conflicts);
+          batch = [];
+          batchBytes = 0;
+        };
+        for (const [filepath, staged] of Object.entries(saved)) {
+          const original = originals.get(filepath);
+          if (!original) throw queuedReview('A saved file is missing from the queued version’s original ZIP.');
+          const sourceCarry = staged.sourceCarry && copy(staged.sourceCarry);
+          if (sourceCarry) { delete sourceCarry.baselineEquality; delete sourceCarry.destinationSave; }
+          const file = { filepath, baseRevision: 0, translations: staged.translations, trackedForExport: true,
+            baseline: root.CollaborationProtocol.witness(original), englishIntent: staged.englishIntent || null,
+            ...(sourceCarry ? { sourceCarry } : {}) };
+          const bytes = encoder.encode(JSON.stringify(file)).length + 1;
+          if (bytes > 3 * 1024 * 1024) throw queuedReview('A queued file is too large to merge automatically. Open the copy on this device to review it.');
+          if (batch.length === 50 || batchBytes + bytes > 3 * 1024 * 1024) await send();
+          if (!current()) return;
+          batch.push(file);
+          batchBytes += bytes;
+        }
+        if (batch.length) await send();
+        if (!current()) return;
+        if (conflicts.length) {
+          const file = conflicts.length === 1 ? conflicts[0] : conflicts.length + ' files';
+          throw queuedReview('The shared version has different saved work for ' + file + '. Review the queued copy on this device.');
+        }
+        const latest = await this.sdTeamQueuedSaved(checkpoint, request);
+        if (current() && JSON.stringify(saved) !== JSON.stringify(latest)) {
+          throw Object.assign(new Error('The queued copy changed during synchronization.'), { retryAfterMs: 1200 });
+        }
       },
       async sdTeamSyncCheckpointRoom(checkpoint, request) {
         const { scope, client, signal, current } = request;
