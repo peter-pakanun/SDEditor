@@ -136,7 +136,7 @@
             ctConvoSelection: 'all', ctConvoFilter: '', ctConvoExpanded: [], ctConvoFocusKey: '',
             ctSort: 'row', ctSortDir: 'asc', ctSelectedFilters: defaultFilters(), ctFiltersVisible: false,
             ctSelection: '', ctEditor: false, ctInlineClosed: false, ctAudioController:null, ctValues: {}, ctReviewed: {}, ctDraftDirty: false, ctDraftStageFailure: null, ctCompletion: null,
-            ctVariantSelections: {},
+            ctVariantSelections: {}, ctOpenVariantGroups: {},
             ctBusy: false, ctNavigationBusy: false, ctInitializing:false, ctProgress: null, ctError: '', ctNotice: '', ctDiagnostics: raw({}), ctScanDone: false,
             ctScanTypes:scanTypes,ctScanChecks:defaultScanChecks(),ctScanAppliedChecks:null,ctScanRunning:false,ctScanStopped:false,ctScanDictionaryStale:false,
             ctScanProcessed:0,ctScanTotal:0,ctScanRunId:0,ctScanError:'',ctScanPhase:'',ctScanErrorFileCount:0,ctScanWarningFileCount:0,
@@ -1454,7 +1454,7 @@
                 this._ctSync?.stop?.(); this._ctSync = null;
                 this._ctSaveJob = null; this._ctRecoveryJob=null;this._ctRecoveryRun=null;this.ctRecoveryBusy=false; this._ctDraftRevision = null; this._ctEditRevision = 0; this._ctSyncError = '';this.ctCheckpointWarning=null;this._ctNavigationRun=null;this.ctNavigationBusy=false;
                 this._ctInlineReturn=null;this._ctCloseRun=null;this._ctGenderInsertRun=null;this._ctFieldFocusRun=null;this._ctDictionaryReturn=null;this._ctDictionaryFocusRun=null;this.ctInlineClosed=false;
-                this.ctVariantSelections={};this._ctClassNameCache=null;this._ctReferenceIndexCache=null;
+                this.ctVariantSelections={};this.ctOpenVariantGroups={};this._ctClassNameCache=null;this._ctReferenceIndexCache=null;
                 this._ctStatusCache = new WeakMap(); this._ctSortCache=new WeakMap();this._ctOrderCache=null;this._ctSelectRun={}; this.ctDraftDirty = false; this.ctDraftStageFailure=null; this.ctBusy = false;
                 this._ctConsistencyIndex=null;this._ctConsistencyByUnit=null;this.ctMemory=raw([]);
                 this._ctNpcIndex=null;this._ctPortraitResolver=null;this._ctBrowseCandidateCache=null;this._ctBrowseViews=null;this._ctBrowseGeneration=(this._ctBrowseGeneration || 0)+1;
@@ -1560,9 +1560,19 @@
                 return fields.map(field=>values[field.id]).filter(text=>String(text ?? '').trim().length>0).join('\n');
             },
             // Display only: search, saved targets and exports keep ctListText/valuesFor.
-            ctListTargetParts(unit, selectable=false) {
-                const values=this.ctValuesFor(unit),fallbackGroups=new Map(),parts=[];
+            ctListTargetParts(unit, selectable=false, {collapseVariants=false,activeVariant}={}) {
+                const values=this.ctValuesFor(unit),fallbackGroups=new Map(),variantGroups=new Map(),parts=[];
                 for(const field of this.ctFieldsFor(unit).filter(field=>field.kind!=='gender')){
+                    if(collapseVariants && isClassField(field)){
+                        const key=field.group || field.name;
+                        let disclosure=variantGroups.get(key);
+                        if(!disclosure){
+                            disclosure={id:'class-variants:'+key,variantGroup:key,count:0};
+                            variantGroups.set(key,disclosure);parts.push(disclosure);
+                        }
+                        disclosure.count++;
+                        if(field.id!==activeVariant)continue;
+                    }
                     const fallback=this.ctClassFallback(field,unit,values);
                     if(fallback){
                         const key=JSON.stringify([field.group || field.name,field.sourceCell,fallback.kind]),existing=fallbackGroups.get(key);
@@ -1570,9 +1580,8 @@
                         continue;
                     }
                     const english=this.ctUsesEnglish(field,unit),text=english?'-- Use English --':String(values[field.id] ?? '');
-                    const cell=selectable;
-                    if(text.trim() || cell && (field.kind==='text' || field.required || field.outdated))
-                        parts.push({id:field.id,text,english,...(cell?{field}:{})});
+                    if(text.trim() || selectable && (field.kind==='text' || field.required || field.outdated))
+                        parts.push({id:field.id,text,english,...(selectable?{field}:{})});
                 }
                 for(const part of fallbackGroups.values())part.text='-- '+part.label+' -- ('+part.count+' class variant'+(part.count===1?'':'s')+')';
                 return parts;
@@ -1684,6 +1693,26 @@
                 return name!==(field.form || '') ? name+' ('+field.form+')' : name;
             },
             ctVariantKey(group,unit=this.ctCurrentUnit) { return JSON.stringify([unit?.id,group.key]); },
+            ctVariantsOpen(group,unit=this.ctCurrentUnit) { return this.ctOpenVariantGroups[this.ctVariantKey(group,unit)]===true; },
+            ctVariantPanelId(group) { return 'ct-variants-'+encodeURIComponent(group.key); },
+            ctToggleVariants(group) {
+                if(!this.ctVariantGroupCurrent(group) || !this.ctClassFields(group).length)return;
+                const key=this.ctVariantKey(group);
+                if(!this.ctOpenVariantGroups[key]){this.ctOpenVariantGroups[key]=true;return;}
+                delete this.ctOpenVariantGroups[key];
+                if(this.ctClassFields(group).some(field=>field.id===this.ctFocusedField)){
+                    this.ctCloseCompletion();
+                    const displayed=this.ctDisplayedFields();
+                    this.ctFocusedField=(group.fields.find(field=>displayed.includes(field)) || displayed[0])?.id || '';
+                }
+            },
+            async ctOpenRowVariants(unit,key) {
+                if(this.ctKeyboardBlocked())return;
+                const opened=await this.ctSelect(unit,!this.inlineEditor,{saveInline:true,focus:false});
+                if(!opened || this.ctCurrentUnit!==unit)return;
+                const group=this.ctFieldGroups.find(group=>group.key===key),field=group && this.ctSelectedVariant(group);
+                if(field)this.ctFocusTarget(false,field.id);
+            },
             ctSelectedVariant(group,unit=this.ctCurrentUnit) {
                 const fields=this.ctClassFields(group),selected=this.ctVariantSelections[this.ctVariantKey(group,unit)],
                     values=unit===this.ctCurrentUnit ? this.ctValues : this.ctValuesFor(unit);
@@ -1700,7 +1729,7 @@
             ctDisplayedFields(unit=this.ctCurrentUnit) {
                 return groupFields({fields:this.ctFieldsFor(unit)}).flatMap(group=>{
                     if(!this.ctClassFields(group).length)return group.fields;
-                    const selected=this.ctSelectedVariant(group,unit);
+                    const selected=this.ctVariantsOpen(group,unit) && this.ctSelectedVariant(group,unit);
                     return group.fields.filter(field=>!isClassField(field) || field===selected);
                 });
             },
@@ -1708,10 +1737,17 @@
                 return !this.ctKeyboardBlocked() && group.fields.length && group.fields.every(field=>this.ctFieldsFor().includes(field));
             },
             ctSelectVariant(group,fieldId,{focus=true}={}) {
-                if(!this.ctVariantGroupCurrent(group) || !this.ctClassFields(group).some(field=>field.id===fieldId))return false;
-                this.ctVariantSelections[this.ctVariantKey(group)]=fieldId;this.ctCloseCompletion();
+                if(!this.ctVariantGroupCurrent(group))return false;
+                const field=this.ctClassFields(group).find(field=>field.id===fieldId);
+                if(!field)return false;
+                this.ctCloseCompletion();
                 if(focus)return this.ctFocusTarget(false,fieldId);
+                this.ctRevealTarget(field);
                 this.ctFocusedField=fieldId;return true;
+            },
+            ctVariantTabStop(group) {
+                const fields=this.ctPopulatedVariants(group),selected=this.ctSelectedVariant(group);
+                return (fields.includes(selected) ? selected : fields[0])?.id;
             },
             ctVariantTabKeydown(group,field,event) {
                 if(event.defaultPrevented || event.isComposing || event.keyCode===229 || event.ctrlKey || event.altKey || event.metaKey
@@ -1742,7 +1778,8 @@
                 if(!isClassField(field))return false;
                 const group=groupFields({fields:this.ctFieldsFor()}).find(group=>group.fields.includes(field));
                 if(!group)return false;
-                const changed=this.ctSelectedVariant(group)!==field;this.ctVariantSelections[this.ctVariantKey(group)]=field.id;return changed;
+                const key=this.ctVariantKey(group),changed=!this.ctVariantsOpen(group) || this.ctSelectedVariant(group)!==field;
+                this.ctVariantSelections[key]=field.id;this.ctOpenVariantGroups[key]=true;return changed;
             },
             ctGroupSources(group) {
                 if(this.ctSourceGroups)return this.ctSourceGroups(group);
@@ -4056,16 +4093,39 @@
                     <td v-for="number in (host.ctDefaultForms(group).some(field => ['MP','FP','NP'].includes(field.form)) ? ['S','P'] : ['S'])" :key="number">
                         <template v-if="host.ctForm(group,row+number)"><ct-target :host="host" :field="host.ctForm(group,row+number)" :compact="side !== 'both'"></ct-target></template><span v-else class="versionMuted">Unavailable</span>
                     </td></tr></tbody></table>
-                <section v-if="host.ctClassFields(group).length" class="ctClassVariants" :data-variant-group="group.key">
-                    <div class="ctClassVariantsHeader"><strong>Class variants</strong><small>{{ host.ctClassVariantCounts(group) }}</small></div>
-                    <small v-if="host.ctVariantSummary(host.ctClassFields(group))" class="ctVariantSummary">{{ host.ctVariantSummary(host.ctClassFields(group)) }}</small>
-                    <small v-if="host.ctGenericVariantsToSave(group).length" class="ctVariantSummary">Save to apply generic fallback for {{ host.ctGenericVariantsToSave(group).length }} blank class variants.</small>
-                    <button v-if="host.ctBlankVariantsToReview(group).length" type="button" class="ctReviewBlankVariants" :disabled="host.ctBlankVariantReviewBlocked(group)" v-tooltip="'Blank class variants use generic defaults where available and English for missing defaults. Mark these variants reviewed for the current source; Save applies the review.'" @click.stop="host.ctReviewBlankVariants(group,$event)">Review blank variants ({{ host.ctBlankVariantsToReview(group).length }})</button>
-                    <small v-if="host.ctStagedBlankVariantReviews(group).length" class="ctVariantSummary" role="status">{{ host.ctStagedBlankVariantReviews(group).length }} blank variant{{ host.ctStagedBlankVariantReviews(group).length === 1 ? '' : 's' }} reviewed · Save to apply</small>
-                    <div class="ctVariantTabs" role="tablist" aria-label="Populated class variants"><button v-for="field in host.ctPopulatedVariants(group)" :key="field.id" type="button" role="tab" :aria-label="host.ctClassVariantLabel(field)" :aria-selected="host.ctSelectedVariant(group)?.id === field.id" :tabindex="host.ctSelectedVariant(group)?.id === field.id ? 0 : -1" :class="{active:host.ctSelectedVariant(group)?.id === field.id,missing:host.ctVariantFacts(field).missing,outdated:host.ctVariantFacts(field).outdated}" :title="host.ctVariantLabel(field)" @click="host.ctSelectVariant(group,field.id)" @keydown="host.ctVariantTabKeydown(group,field,$event)">{{ host.ctClassVariantName(field) }}<span v-if="host.ctVariantFacts(field).missing || host.ctVariantFacts(field).outdated || host.ctVariantFacts(field).error || host.ctVariantFacts(field).warning" class="ctVariantDot" aria-hidden="true">●</span></button></div>
-                    <label class="ctVariantPicker">All variants<select :value="host.ctSelectedVariant(group)?.id" aria-label="All worksheet class variants" @change="host.ctSelectVariant(group,$event.target.value)"><option v-for="field in host.ctClassFields(group)" :key="field.id" :value="field.id">{{ host.ctVariantLabel(field) }}</option></select><small>{{ host.ctSelectedVariant(group)?.targetCell }}</small></label>
-                    <ct-target v-if="host.ctSelectedVariant(group)" :key="host.ctSelectedVariant(group).id" :host="host" :field="host.ctSelectedVariant(group)" :compact="side !== 'both'"></ct-target>
-                </section>
+                <div v-if="host.ctClassFields(group).length" class="ctClassVariants" :data-variant-group="group.key">
+                    <div class="ctClassVariantsHeader">
+                        <button type="button" class="ctVariantToggle" :aria-expanded="host.ctVariantsOpen(group)"
+                            :aria-controls="host.ctVariantPanelId(group)" @click.stop="host.ctToggleVariants(group)">
+                            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></svg>
+                            Class variants ({{ host.ctClassFields(group).length }})
+                        </button>
+                        <small v-if="host.ctVariantSummary(host.ctClassFields(group))" class="ctVariantSummary">{{ host.ctVariantSummary(host.ctClassFields(group)) }}</small>
+                    </div>
+                    <section :id="host.ctVariantPanelId(group)" v-show="host.ctVariantsOpen(group)" class="ctVariantPanel" aria-label="Class variants">
+                        <template v-if="host.ctVariantsOpen(group)">
+                            <small class="ctVariantSummary">{{ host.ctClassVariantCounts(group) }}</small>
+                            <small v-if="host.ctGenericVariantsToSave(group).length" class="ctVariantSummary">Save to apply generic fallback for {{ host.ctGenericVariantsToSave(group).length }} blank class variants.</small>
+                            <button v-if="host.ctBlankVariantsToReview(group).length" type="button" class="ctReviewBlankVariants" :disabled="host.ctBlankVariantReviewBlocked(group)"
+                                v-tooltip="'Blank class variants use generic defaults where available and English for missing defaults. Mark these variants reviewed for the current source; Save applies the review.'"
+                                @click.stop="host.ctReviewBlankVariants(group,$event)">Review blank variants ({{ host.ctBlankVariantsToReview(group).length }})</button>
+                            <small v-if="host.ctStagedBlankVariantReviews(group).length" class="ctVariantSummary" role="status">{{ host.ctStagedBlankVariantReviews(group).length }} blank variant{{ host.ctStagedBlankVariantReviews(group).length === 1 ? '' : 's' }} reviewed · Save to apply</small>
+                            <div v-if="host.ctPopulatedVariants(group).length" class="ctVariantTabs" role="tablist" aria-label="Populated class variants">
+                                <button v-for="field in host.ctPopulatedVariants(group)" :key="field.id" type="button" role="tab" :aria-label="host.ctClassVariantLabel(field)"
+                                    :aria-selected="host.ctSelectedVariant(group)?.id === field.id" :tabindex="host.ctVariantTabStop(group) === field.id ? 0 : -1"
+                                    :class="{active:host.ctSelectedVariant(group)?.id === field.id,missing:host.ctVariantFacts(field).missing,outdated:host.ctVariantFacts(field).outdated}"
+                                    :title="host.ctVariantLabel(field)" @click="host.ctSelectVariant(group,field.id)" @keydown="host.ctVariantTabKeydown(group,field,$event)">{{ host.ctClassVariantName(field) }}<span v-if="host.ctVariantFacts(field).missing || host.ctVariantFacts(field).outdated || host.ctVariantFacts(field).error || host.ctVariantFacts(field).warning" class="ctVariantDot" aria-hidden="true">●</span></button>
+                            </div>
+                            <label class="ctVariantPicker">All variants
+                                <select :value="host.ctSelectedVariant(group)?.id" aria-label="All worksheet class variants" @change="host.ctSelectVariant(group,$event.target.value)">
+                                    <option v-for="field in host.ctClassFields(group)" :key="field.id" :value="field.id">{{ host.ctVariantLabel(field) }}</option>
+                                </select>
+                                <small>{{ host.ctSelectedVariant(group)?.targetCell }}</small>
+                            </label>
+                            <ct-target v-if="host.ctSelectedVariant(group)" :key="host.ctSelectedVariant(group).id" :host="host" :field="host.ctSelectedVariant(group)" :compact="side !== 'both'"></ct-target>
+                        </template>
+                    </section>
+                </div>
                 </div>
                 </div>
                 </div>

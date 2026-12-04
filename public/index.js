@@ -900,8 +900,7 @@ function formatPageRange(total, page, pageSize) {
       return Math.max(1, Math.ceil(this.filteredDescs.length / this.pageSize));
     },
     orderedFileRows() {
-      const key = this.currentSort, modifier = this.currentSortDir === 'desc' ? -1 : 1;
-      return this.filteredDescs.slice().sort((a, b) => a[key] < b[key] ? -modifier : a[key] > b[key] ? modifier : 0);
+      return this.filteredDescs.slice().sort(this.fileRowComparator());
     },
     attentionNavigationTargets() {
       // The collaboration client is nonreactive; its published presence
@@ -5389,8 +5388,35 @@ function formatPageRange(total, page, pageSize) {
       if (this.inlineEditor && !this.editorVisible) return this.moveInlineFile(direction, undefined, { attentionOnly: true });
       return this.saveAndSkipFile(direction < 0, true, { attentionOnly: true });
     },
+    fileRowComparator() {
+      const key = this.currentSort, modifier = this.currentSortDir === 'desc' ? -1 : 1;
+      return (a, b) => a[key] < b[key] ? -modifier : a[key] > b[key] ? modifier : 0;
+    },
+    fileNavigationStart(rows, filepath, direction) {
+      const currentIndex = rows.findIndex(row => row.filepath === filepath);
+      if (currentIndex >= 0) return currentIndex + direction;
+      if (!filepath) return -1;
+      const desc = this.getDescByFilepath(filepath);
+      if (!desc) return -1;
+
+      // The open file can disappear from the results while its editor stays active.
+      // Find where it would sort, using rendered text and the table's stable source order.
+      const key = this.currentSort;
+      const anchor = key === 'filename' ? desc : {
+        [key]: this.renderFileListLines(desc.translations[key === 'english' ? 'English' : this.lang] || []),
+      };
+      const compare = this.fileRowComparator(), sourceOrder = this._descFilepathIndex.paths;
+      const sourceIndex = sourceOrder.get(filepath);
+      const nextIndex = rows.findIndex(row => {
+        const order = compare(anchor, row);
+        return order < 0 || (order === 0 && sourceIndex < sourceOrder.get(row.filepath));
+      });
+      const insertionIndex = nextIndex < 0 ? rows.length : nextIndex;
+      return direction < 0 ? insertionIndex - 1 : insertionIndex;
+    },
     async saveAndSkipFile(reverse = false, noSaveIfNotChanged = false, { attentionOnly = false } = {}) {
-      if (this.editorLoading || this.editorLoadError || this.navigationBusy || this.editorSaving || this.collaborationConflictVisible || this.collaborationHistoryVisible) return false;
+      if (this.editorLoading || this.editorLoadError || this.navigationBusy || this.editorSaving || this.inlineTransitionBusy
+        || this.collaborationConflictVisible || this.collaborationHistoryVisible) return false;
       if (!this.editorVisible && this._fileSearchTimer != null) this.applyFileSearch();
       const attentionRows = attentionOnly ? this.attentionCandidates(reverse ? -1 : 1) : null;
       if (attentionOnly && !attentionRows.length) return false;
@@ -5398,17 +5424,15 @@ function formatPageRange(total, page, pageSize) {
       const ctx = this.captureCollaborationContext?.();
       const cancelRevision = this._editorOpenCancelRevision || 0;
       const direction = reverse ? -1 : 1;
-      const sortRows = () => this.filteredDescs.slice().sort((a, b) => {
-        const modifier = this.currentSortDir === 'desc' ? -1 : 1;
-        return a[this.currentSort] < b[this.currentSort] ? -modifier : a[this.currentSort] > b[this.currentSort] ? modifier : 0;
-      });
-      const ordered = sortRows();
+      const ordered = this.orderedFileRows;
       const hadEditor = this.editorSessionActive ?? this.editorVisible;
-      const currentPath = this.editorCurrentEditingDesc?.filepath;
-      const anchor = hadEditor ? ordered.findIndex(d => d.filepath === currentPath)
-        : (this.currentPage - 1) * this.pageSize + (reverse ? this.descsDisplay.length - 1 : 0);
       const candidates = attentionOnly ? attentionRows.map(row => row.filepath) : [];
-      if (!attentionOnly) for (let i = hadEditor ? anchor + direction : anchor; i >= 0 && i < ordered.length; i += direction) candidates.push(ordered[i].filepath);
+      if (!attentionOnly) {
+        const path = hadEditor ? this.editorCurrentEditingDesc?.filepath : this.inlineNavigationResumePath?.();
+        const start = hadEditor || path ? this.fileNavigationStart(ordered, path, direction)
+          : (this.currentPage - 1) * this.pageSize + (reverse ? this.descsDisplay.length - 1 : 0);
+        for (let i = start; i >= 0 && i < ordered.length; i += direction) candidates.push(ordered[i].filepath);
+      }
       const willSave = hadEditor && (!noSaveIfNotChanged || this.editorHaveChanges() || this._draftSession?.record);
       // Starting the old file's worker transaction first can lock IndexedDB's
       // draft store while the next file is claiming/preparing its editor.
@@ -5420,7 +5444,7 @@ function formatPageRange(total, page, pageSize) {
         for (const filepath of candidates) {
           if (this._collaboration?.isEditing(filepath)) continue;
           // Saving can remove the current row from the filter; keep its original anchor.
-          const currentRows = sortRows(), position = currentRows.findIndex(d => d.filepath === filepath);
+          const currentRows = this.orderedFileRows, position = currentRows.findIndex(d => d.filepath === filepath);
           if (position < 0) continue;
           if (attentionOnly && !this.fileNeedsAttention(currentRows[position])) continue;
           // Revisiting already queued work deliberately awaits that save; it

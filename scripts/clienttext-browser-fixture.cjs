@@ -223,15 +223,23 @@ async function run() {
         const bootstrap = async (target=page, account='admin') => {
             await target.goto(origin + '/?cloudApi=' + encodeURIComponent(apiOrigin));
             await target.waitForFunction(() => window.__clientFixtureApp?.offlineStoreReady && window.__clientFixtureApp?._cloud?.state, { timeout: 30000 });
-            await target.evaluate(async ({ secret, account }) => {
+            await target.evaluate(async ({ secret, account, classOnly }) => {
                 const vm = window.__clientFixtureApp, response = await fetch('/fixture/session?account=' + encodeURIComponent(account), { method: 'POST', headers: { 'X-Fixture-Key': secret } });
                 await vm._cloud.acceptLogin(await response.json()); await vm.cloudApply(vm._cloud.snapshot());
-                vm.lang = 'French'; vm.needsInitialSettings = false; vm.showSetting = false; vm.inlineEditor = false;
-                await vm.saveSettings(); await OfflineStore.setMigratedFromSingleVersion(true);
+                vm.needsInitialSettings = false; vm.showSetting = false;
+                if(classOnly){
+                    // Seed German and its Dictionary view together for the retained workbook fixture.
+                    await vm._cloud.importLocal({...vm.cloudPayload(),lang:'German',inlineEditor:false,autoOpenNextFile:false,mapClientTextClassNames:false});
+                    await vm.cloudApply(vm._cloud.snapshot());
+                }else{
+                    vm.lang = 'French'; vm.inlineEditor = false;
+                    await vm.saveSettings();
+                }
+                await OfflineStore.setMigratedFromSingleVersion(true);
                 await vm.activateGameVersion('poe2', { checkMigration: false });
                 const report = vm.ctReport.bind(vm); window.__ctProgressEvents = [];
                 vm.ctReport = value => { window.__ctProgressEvents.push(JSON.parse(JSON.stringify(value))); report(value); };
-            }, { secret, account });
+            }, { secret, account, classOnly });
             await target.getByRole('region', { name: 'Source versions' }).waitFor();
         };
         await bootstrap(page, managerAccessOnly ? 'manager' : 'admin');
@@ -582,7 +590,6 @@ async function run() {
         };
         if(process.argv.includes('--trusted-cache-only')){await captureTrustedCache();assert.deepEqual(failures,[]);console.log(JSON.stringify({status:'PASS',results},null,2));return;}
         if (classOnly) {
-            await page.evaluate(async () => { const vm = window.__clientFixtureApp; vm.lang = 'German'; vm.autoOpenNextFile = false; await vm.saveSettings(); });
             // Seed retained local ClientText data for editor checks; the chooser exposes online entry only.
             await page.evaluate(() => window.__clientFixtureApp.ctOpenUpload(null, true));
             const upload = page.getByRole('region', { name: 'Content upload' });
@@ -594,7 +601,14 @@ async function run() {
             assert.deepEqual(prepared, { warnings: [], versions: [Codec.PARSER_VERSION,Codec.PARSER_VERSION] });
             await upload.getByRole('button', { name: 'Store local workspaces', exact: true }).click();
             await page.waitForFunction(() => !window.__clientFixtureApp.ctUploadVisible && window.__clientFixtureApp.ctLocalWorkspaces.length === 1);
-            await page.evaluate(() => window.__clientFixtureApp.ctOpenCached(window.__clientFixtureApp.ctLocalWorkspaces.find(row => row.language === 'German')));
+            await page.evaluate(async () => {
+                const vm=window.__clientFixtureApp,row=vm.ctLocalWorkspaces.find(row=>row.language==='German');
+                // This fixture seeds a legacy local group with no MTL session.
+                const mtl=ClientTextMtlMemoryStore.create(),storage=vm.ctMtlStorage.bind(vm);
+                vm.ctMtlStorage=(ctx=vm.ctContext())=>ctx.scope.groupId===row.groupId ? mtl : storage(ctx);
+                if(!await vm.ctOpenCached(row))
+                    throw new Error(vm.cloudStorageError || vm.ctError || 'Could not open the retained German workbook fixture.');
+            });
             const workspace = page.getByRole('region', { name: 'ClientText workspace' }); await workspace.waitFor();
             const filters = workspace.getByRole('button', { name: 'Filters', exact: true }); await filters.click();
             await workspace.locator('.fileFilters').getByRole('button', { name: 'Select all', exact: true }).click(); await filters.click();
@@ -602,6 +616,8 @@ async function run() {
             const id = record => JSON.stringify(['gender','NPCTextAudio_Gender',record]), fieldId = form => JSON.stringify(['Text',form]);
             const target = form => workspace.getByRole('textbox', { name: 'Text ' + form, exact: true });
             const picker = () => workspace.getByRole('combobox', { name: 'All worksheet class variants', exact: true });
+            const variantRow = workspace.locator('tr[data-unit-id]').filter({has:page.getByRole('button',{name:'variant-fixture',exact:true})});
+            const toggle = () => workspace.locator('.ctClassVariants .ctVariantToggle');
             const choose = async record => {
                 if (await page.evaluate(() => window.__clientFixtureApp.inlineEditor))
                     await workspace.locator('.ctTable > tbody > tr').filter({ has: page.getByRole('button', { name: record, exact: true }) }).click({ position: { x: 5, y: 5 } });
@@ -624,9 +640,17 @@ async function run() {
                     return { saved: work.values[field], original: original.fields.find(item => item.id === field).target,
                         history: history.find(entry => entry.after.jobId === work.jobId)?.after.values[field] }; }, { unitId: id(record), field: fieldId(form) });
             };
+            const browseShortcut=variantRow.getByRole('button',{name:'Class variants (12)',exact:true});
+            await browseShortcut.waitFor();
+            assert.deepEqual(await variantRow.locator('td.inlineTranslationCell [data-ct-bulk-field]')
+                .evaluateAll(cells=>cells.map(cell=>cell.dataset.ctBulkField)),[fieldId('MS')],'The list shows the populated default and one shortcut for all class variants');
             await choose('variant-fixture'); assert.equal(await page.evaluate(() => window.__clientFixtureApp.ctEditor), true);
             await active('MS');
             await defaultsVisible();
+            assert.equal(await toggle().getAttribute('aria-expanded'),'false');
+            assert.equal(await picker().count(),0,'Opening the editor keeps class forms collapsed');
+            await toggle().press('Enter');
+            assert.equal(await toggle().getAttribute('aria-expanded'),'true');
             assert.equal(await workspace.locator('[data-ct-target]').count(), 3, 'Both default forms render alongside the selected class variant');
             assert.equal(await workspace.locator('[data-ct-source]').count(), 1, 'One shared English source remains on the left');
             assert.deepEqual(await picker().locator('option').evaluateAll(options => options.map(option => JSON.parse(option.value)[1])), ClientState.CLASS_FORMS);
@@ -651,6 +675,9 @@ async function run() {
             assert.equal((await saved('variant-fixture','StrFourb',firstText)).saved, firstText, 'F2 saves raw multiline form work before navigation');
             await page.keyboard.press('Escape'); await page.waitForFunction(() => !window.__clientFixtureApp.ctEditor && !window.__clientFixtureApp.ctBusy);
             await page.evaluate(async () => { window.__clientFixtureApp.inlineEditor = true; await window.__clientFixtureApp.$nextTick(); });
+            await browseShortcut.click();await active('StrFourb');
+            assert.equal(await page.evaluate(() => window.__clientFixtureApp.ctEditor),false,'The list shortcut opens the inline picker at the selected class');
+            assert.equal(await toggle().getAttribute('aria-expanded'),'true');
             await choose('variant-fixture'); assert.equal(await page.evaluate(() => window.__clientFixtureApp.ctEditor), false);
             await active('MS');
             await defaultsVisible();
@@ -696,7 +723,7 @@ async function run() {
             }
             await picker().selectOption(fieldId('DexIntFour')); await active('DexIntFour'); await target('DexIntFour').fill('[');
             const completion = page.getByRole('listbox', { name: 'Highlights', exact: true }); await completion.waitFor();
-            await target('DexIntFour').press('Enter'); assert.equal(await target('DexIntFour').inputValue(), '[keyword|Display]', 'Class form [] completion preserves raw keyword syntax');
+            await target('DexIntFour').press('Tab'); assert.equal(await target('DexIntFour').inputValue(), '[keyword|Display]', 'Class form [] completion preserves raw keyword syntax');
             await target('DexIntFour').fill('{'); await completion.waitFor(); await target('DexIntFour').press('Enter');
             assert.equal(await target('DexIntFour').inputValue(), '{0}', 'Class form {} completion preserves raw source placeholder');
             await target('DexIntFour').press('Control+s'); await saved('variant-fixture','DexIntFour','{0}');
@@ -706,7 +733,9 @@ async function run() {
             await saved('variant-fixture','StrFourb','Final draft to restore');
             await picker().selectOption(fieldId('StrFourb')); await active('StrFourb'); await target('StrFourb').press('Control+Enter');
             await page.waitForFunction(() => window.__clientFixtureApp.ctEditor && !window.__clientFixtureApp.ctBusy);
-            await workspace.locator('.ctTarget').first().getByRole('button', { name: 'Comparison options and revision history' }).click();
+            const classTarget=workspace.locator('.ctVariantPanel .ctTarget'),compare=classTarget.getByRole('button',{name:'Compare translation',exact:true});
+            if(await compare.getAttribute('aria-expanded')==='false')await compare.click();
+            await classTarget.getByRole('button',{name:'Comparison options and revision history',exact:true}).click();
             await page.waitForFunction(field => !window.__clientFixtureApp.ctHistoryLoading && window.__clientFixtureApp.ctHistory.some(entry => entry.after.values[field] === 'Final draft to restore'), fieldId('StrFourb'));
             const eventIndex = await page.evaluate(field => window.__clientFixtureApp.ctHistory.findIndex(entry => entry.after.values[field] === 'Final draft to restore'), fieldId('StrFourb'));
             const event = workspace.locator('.ctHistoryEvent').nth(eventIndex); await event.getByRole('button', { name: 'Details before', exact: true }).click();
@@ -719,7 +748,8 @@ async function run() {
             await saved('variant-fixture','StrFourb',secondText);
             assert.equal(await page.evaluate(() => window.__clientFixtureApp.ctSaved[window.__clientFixtureApp.ctSelection].origin),'restore','history restoration is already saved without another manual save');
             await page.keyboard.press('Escape');await page.waitForFunction(() => !window.__clientFixtureApp.ctEditor);
-            await choose(classSample.recordId); await picker().selectOption(fieldId('StrFourb')); await active('StrFourb');
+            await choose(classSample.recordId); if(!await picker().count())await toggle().click();
+            await picker().selectOption(fieldId('StrFourb')); await active('StrFourb');
             const themeChecks = [], checkThemes = async editor => {
                 for (const theme of ['light','grey','dark','modern-dark']) {
                     await page.evaluate(theme => document.documentElement.setAttribute('data-theme',theme),theme);

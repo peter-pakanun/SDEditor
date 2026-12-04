@@ -2747,10 +2747,32 @@ test('class variants use one raw English group, populated tabs and always-visibl
     assert.deepEqual(Array.from(app.ctDefaultForms(group),field=>field.form),['MS','FS']);
     assert.deepEqual(Array.from(app.ctPopulatedVariants(group),field=>field.form),['StrFourb','DexFourb']);
     assert.equal(app.ctSelectedVariant(group).form,'StrFourb');assert.equal(app.ctFocusedField,original.fields[0].id);
+    assert.equal(app.ctVariantsOpen(group),false);
+    assert.deepEqual(Array.from(app.ctTargetInputs(),input=>input.dataset.ctTarget),[original.fields[0].id,original.fields[1].id]);
+    app.ctToggleVariants(group);
     assert.deepEqual(Array.from(app.ctTargetInputs(),input=>input.dataset.ctTarget),[original.fields[0].id,original.fields[1].id,app.ctSelectedVariant(group).id]);
+    app.ctSelectVariant(group,app.ctSelectedVariant(group).id,{focus:false});app.ctToggleVariants(group);
+    assert.equal(app.ctVariantsOpen(group),false);assert.equal(app.ctFocusedField,original.fields[0].id);
     assert.equal(app.ctDraftDirty,false);assert.deepEqual(original,snapshot);
     const standard=keyboardHarness();
     assert.equal(standard.app.ctDisplayedFields().length,standard.app.ctFieldsFor().length);
+});
+
+test('CharacterTextAudio list shows one variant shortcut for populated and required blank overrides',async()=>{
+    const original=classVariantUnit();original.sheet='CharacterTextAudio';
+    const variants=original.fields.filter(field=>CLASS_VARIANT_FORMS.includes(field.form));
+    for(const field of variants)field.required=true;
+    const {app,focuses}=keyboardHarness(original,{ctSelection:'',ctValues:{}}),compact={collapseVariants:true};
+    const parts=app.ctListTargetParts(original,true,compact);
+    assert.deepEqual(Array.from(parts.filter(part=>part.variantGroup),part=>[part.variantGroup,part.count]),[['Text',12]]);
+    assert.deepEqual(Array.from(parts.filter(part=>part.field),part=>part.field.form),['MS','FS']);
+    const active=variants[1];
+    assert.deepEqual(Array.from(app.ctListTargetParts(original,true,{...compact,activeVariant:active.id})
+        .filter(part=>part.field),part=>part.field.form),['MS','FS',active.form]);
+    await app.ctOpenRowVariants(original,'Text');
+    const group=app.ctFieldGroups[0];
+    assert.equal(app.ctVariantsOpen(group),true);assert.equal(focuses.at(-1).fieldId,app.ctSelectedVariant(group).id);
+    assert.equal(app.ctDraftDirty,false);
 });
 
 for(const opening of ['inline click','full click','row Enter','double-click'])for(const reopening of [false,true])
@@ -2787,6 +2809,7 @@ test('per-ID variant selections retain exact blank choices and visible defaults 
     assert.equal(app.ctDefaultForms(app.ctFieldGroups[0]).every(field=>app.ctDisplayedFields().includes(field)),true);app.ctValues[blank.id]='\tcustom@literal\\n\n';app.ctValues[blank.id]='';
     assert.equal(app.ctSelectedVariant(app.ctFieldGroups[0]),blank,'clearing the selected cell never silently changes its variant');
     const obsolete=app.ctFieldGroups[0];app.ctFence();assert.equal(Object.keys(app.ctVariantSelections).length,0);
+    assert.equal(Object.keys(app.ctOpenVariantGroups).length,0);
     assert.equal(app.ctSelectVariant(obsolete,blank.id),false);
 });
 

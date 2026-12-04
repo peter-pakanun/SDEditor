@@ -928,8 +928,33 @@ test('availability race continues to the next candidate and ignores selections w
 test('save-and-next captures its anchor before save removes the file from the filter', async () => {
   const { editor: e, opened } = navigationFixture(4);
   e.editorVisible = true; e.editorCurrentEditingDesc = e.descs[1]; e.editorHaveChanges = () => true;
-  e.editorSave = async options => { assert.equal(options.close, false); e.filteredDescs = e.filteredDescs.filter(d => d !== e.descs[1]); return true; };
+  e.editorSave = async options => {
+    assert.equal(options.close, false);
+    e.filteredDescs = e.filteredDescs.filter(row => row.filepath !== e.descs[1].filepath);
+    return true;
+  };
   await e.saveAndSkipFile(); assert.deepEqual(opened, ['source/003.txt']);
+});
+test('F1 and F2 keep the open SD file as their anchor after it leaves the filtered list', async () => {
+  for (const sort of ['english', 'translation']) {
+    for (const reverse of [false, true]) {
+      const { editor: e, opened } = navigationFixture(3);
+      const [earlier, current, later] = e.descs;
+      e.currentSort = sort;
+      earlier.translations.Thai = ['< Earlier', 'visible result'];
+      current.translations.Thai = ['" Current', 'excluded result'];
+      later.translations.Thai = ['A Later', 'visible result'];
+      e.editorVisible = true;
+      e.editorCurrentEditingDesc = current;
+      e.editorHaveChanges = () => false;
+      e.searchText = 'visible result';
+      e.filterDesc();
+
+      assert.deepEqual(Array.from(e.orderedFileRows, row => row.filepath), [earlier.filepath, later.filepath]);
+      assert.equal(await e.saveAndSkipFile(reverse, true), true, `${sort}, reverse=${reverse}`);
+      assert.deepEqual(opened, [reverse ? earlier.filepath : later.filepath], `${sort}, reverse=${reverse}`);
+    }
+  }
 });
 test('failed/conflicting saves prevent navigation; repeated keypresses do not submit again', async () => {
   const { editor: e, opened } = navigationFixture(3);

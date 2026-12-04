@@ -171,10 +171,14 @@
 .ctBlankSourceReview { margin:0 0 6px; font-size:12px; line-height:1.4; color:var(--ui-muted); font-weight:400; }
 .ctFormGrid { width:100%; table-layout:fixed; border-collapse:collapse; cursor:default; font:inherit; }.ctFormGrid th:first-child { width:3em; white-space:nowrap; }.ctFormGrid th,.ctFormGrid td { padding:5px; vertical-align:top; border:1px solid var(--ui-border); }.ctFormGrid th { text-align:center; }.ctFormGrid > tbody > tr > th { vertical-align:middle; }
 .ctNamedFormGrid th:first-child { width:7em; }
-.ctClassVariants { margin-top:8px; min-width:0; }.ctClassVariantsHeader { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:baseline; }.ctClassVariantsHeader strong { font-size:12px; }.ctClassVariantsHeader small,.ctVariantSummary { color:var(--ui-muted); font-size:11px; }.ctVariantSummary { display:block; margin-top:4px; }
+.ctClassVariants { margin-top:8px; min-width:0; }.ctClassVariantsHeader { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; }.ctVariantSummary { display:block; margin-top:4px; color:var(--ui-muted); font-size:11px; }.ctClassVariantsHeader .ctVariantSummary { margin-top:0; }
+.ctVariantToggle { display:inline-flex; align-items:center; gap:5px; align-self:flex-start; padding:4px 7px; font-size:12px; line-height:1.4; text-align:start; }
+.ctVariantToggle svg { width:14px; height:14px; flex:none; stroke:currentColor; stroke-width:2; fill:none; stroke-linecap:round; stroke-linejoin:round; }
+.ctVariantToggle[aria-expanded="true"] svg { transform:rotate(90deg); }
+.ctBrowseVariants { margin-inline-start:5px; }
 .ctReviewBlankVariants { margin-top:6px; padding:4px 7px; font-size:11px; }
 .ctVariantTabs { display:flex; flex-wrap:wrap; gap:4px; margin:8px 0; }.ctVariantTabs button { padding:4px 7px; font-size:11px; line-height:1.4; }.ctVariantTabs button.active { border-color:var(--color-accent); background:var(--ui-accent-soft); }.ctVariantTabs button.missing .ctVariantDot { color:var(--ui-missing); }.ctVariantTabs button.outdated:not(.missing) .ctVariantDot { color:var(--ui-dropped); }.ctVariantDot { margin-left:5px; color:var(--ui-warning); font-size:9px; }
-.ctVariantPicker { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:8px 0; font-size:12px; color:var(--ui-muted); }.ctVariantPicker select { max-width:100%; min-width:0; flex:1; }.ctVariantPicker small { font-size:11px; }.ctClassVariants > .ctTarget > label { display:none; }
+.ctVariantPicker { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:8px 0; font-size:12px; color:var(--ui-muted); }.ctVariantPicker select { max-width:100%; min-width:0; flex:1; }.ctVariantPicker small { font-size:11px; }.ctVariantPanel > .ctTarget > label { display:none; }
 .ctDeveloperNotes { padding:10px; border-left:3px solid var(--color-accent); background:color-mix(in srgb,var(--color-accent) 8%,var(--color-element)); margin-bottom:12px; }.ctDeveloperNotes pre { margin:6px 0 0; }
 .ctReferenceContext { min-width:0; padding:10px; border-left:3px solid var(--ui-border); background:var(--color-element-alt); margin:8px 0 12px; cursor:text; user-select:text; }
 .ctReferenceContext dl { margin:0; }.ctContextEntry + .ctContextEntry { margin-top:8px; }.ctContextEntry dt { font-size:12px; font-weight:600; }.ctContextValue { margin:3px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; tab-size:4; }

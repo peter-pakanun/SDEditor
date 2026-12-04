@@ -114,7 +114,7 @@ const app = Vue.createApp({
             this.ctEditor=false;this.ctUnits=Vue.markRaw([current,...characterUnits]);
             this._ctUnitIndex=Vue.markRaw(new Map(this.ctUnits.map(unit=>[unit.id,unit])));
             this.ctSelection=current.id;this.ctValues=Object.fromEntries(current.fields.map(field=>[field.id,field.target]));
-            this.ctVariantSelections={};this.ctFocusedField=current.fields[0].id;this.ctInitializeVariants();
+            this.ctVariantSelections={};this.ctOpenVariantGroups={};this.ctFocusedField=current.fields[0].id;this.ctInitializeVariants();
         },
         ctStartNamedFormFixture(){
             this.ctEditor=false;this.ctInlineClosed=false;this.ctSheet='';this.ctUnits=Vue.markRaw([namedFormUnit]);this.ctSaved=Vue.markRaw({});
@@ -670,22 +670,44 @@ async function run() {
                 await page.screenshot({path});screenshots.push(path);
             }
         }
+        for(const inline of [true,false]){
+            await page.evaluate(inline=>{
+                const host=window.__ctLayoutFixture;host.ctStartClassVariantFixture(true);
+                const unit=Vue.markRaw({...host.ctCurrentUnit,sheet:'CharacterTextAudio',fields:host.ctCurrentUnit.fields
+                    .map((field,index)=>index?{...field,required:true,originalMissing:true}:field)});
+                host.ctUnits=Vue.markRaw([unit]);host._ctUnitIndex=Vue.markRaw(new Map([[unit.id,unit]]));
+                host.ctSheet='';host.ctSelection='';host.inlineEditor=inline;host.ctInlineClosed=true;
+            },inline);await settle();
+            const row=page.locator('tr[data-unit-id="regular-class-layout-record"]');
+            assert.equal(await row.locator('td.inlineTranslationCell [data-ct-bulk-field]').count(),1,'The workbook list only shows the primary translation');
+            const shortcut=row.getByRole('button',{name:'Class variants (12)',exact:true});
+            if(inline)await shortcut.click();else await shortcut.press('Enter');
+            await page.waitForFunction(()=>document.activeElement?.dataset.ctTarget==='regular-StrFour');
+            assert.equal(await page.evaluate(()=>window.__ctLayoutFixture.ctEditor),!inline);
+            assert.equal(await page.getByRole('combobox',{name:'All worksheet class variants'}).locator('option').count(),12);
+            results.push({name:'CharacterTextAudio list shortcut opens all twelve blank variants in the '+(inline?'inline':'full')+' editor'});
+        }
+        await page.evaluate(()=>{window.__ctLayoutFixture.inlineEditor=true;});
         for(const theme of ['light','grey','dark','modern-dark'])for(const full of [false,true]){
             await page.setViewportSize({width:1100,height:900});
             await page.evaluate(({theme,full})=>{document.documentElement.setAttribute('data-theme',theme);const host=window.__ctLayoutFixture;
                 host.ctStartClassVariantFixture(true);host.ctEditor=full;}, {theme,full});await settle();
             const name=theme+' regular translation with class variants '+(full?'full':'inline'),regular=page.locator('[data-ct-target="class-regular"]'),
-                picker=page.getByRole('combobox',{name:'All worksheet class variants'});
+                picker=page.getByRole('combobox',{name:'All worksheet class variants'}),toggle=page.locator('.ctClassVariants .ctVariantToggle');
             assert.equal(await page.locator('.ctSourceBlock').count(),1,name+': a shared worksheet source renders once');
             assert.equal(await page.locator('.ctFormGrid').count(),0,name+': no Gender grid is invented');
             assert.equal(await regular.inputValue(),'Regular Thai translation',name+': primary target remains visible');
-            assert.equal(await picker.locator('option').count(),12,name+': all class variants remain available');
+            assert.equal(await picker.count(),0,name+': class variants start collapsed');
+            assert.equal(await toggle.getAttribute('aria-expanded'),'false');
             await regular.fill('Edited regular translation');await regular.press('Tab');await settle();
             assert.equal(await page.locator('[data-ct-target="regular-StrFour"]').evaluate(element=>element===document.activeElement),true,name+': Tab enters the first class variant');
+            assert.equal(await picker.locator('option').count(),12,name+': Tab opens the picker with all class variants');
             await picker.selectOption('regular-DexFourb');await settle();
             const variant=page.locator('[data-ct-target="regular-DexFourb"]');await variant.fill('Independent Huntress translation');
             assert.equal(await regular.inputValue(),'Edited regular translation',name+': changing a variant preserves the primary target');
             assert.equal(await variant.inputValue(),'Independent Huntress translation');
+            await toggle.click();await settle();assert.equal(await variant.count(),0,name+': collapsing hides the class textarea');
+            await toggle.press('Enter');await settle();assert.equal(await variant.inputValue(),'Independent Huntress translation',name+': reopening retains the exact selection and draft');
             const geometry=await page.evaluate(()=>{const source=document.querySelector('.ctSourceBlock textarea'),target=document.querySelector('[data-ct-target="class-regular"]');
                 return {source:source.getBoundingClientRect().top,target:target.getBoundingClientRect().top,width:document.documentElement.scrollWidth,viewport:innerWidth};});
             assert.ok(Math.abs(geometry.source-geometry.target)<=2,name+': source and primary translation align');

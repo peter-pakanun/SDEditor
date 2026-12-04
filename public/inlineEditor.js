@@ -118,7 +118,7 @@
         if (!this.inlineFocusContains(event.target)) {
           const path = event.target?.closest?.('tr[data-filepath]')?.dataset.filepath;
           if (path) this.activateInlineRow(path);
-          else this.finishInlineSession({ promote: true });
+          else this.finishInlineSession({ promote: true, fromFocusLoss: true });
         }
       };
       root.addEventListener('beforeunload', this._draftBeforeUnload);
@@ -182,6 +182,7 @@
         return equal(scope, now);
       },
       async draftScopeChanged() {
+        this._inlineNavigationAnchor = null;
         this.inlineDraftFindings = {};
         this.draftStagingFailures = {};
         if (this._draftSession && !this.draftScopeCurrent(this._draftSession.scope)) await this.detachEditorSessionForScopeChange();
@@ -503,7 +504,7 @@
           await this.waitForInlineRowPointer();
           if (!this.inlineActive || this._draftSession !== session || !this.draftScopeCurrent(scope)
             || document.hidden || document.hasFocus?.() === false || root.AppDialogs?.isOpen || this.inlineTransitionBusy) return;
-          if (!this.inlineFocusContains(document.activeElement)) this.finishInlineSession({ promote: true });
+          if (!this.inlineFocusContains(document.activeElement)) this.finishInlineSession({ promote: true, fromFocusLoss: true });
         }, 0);
       },
       inlineRowClick(event, filepath) {
@@ -685,7 +686,14 @@
           }
         }
       },
-      async finishInlineSession({ promote = true, ownedTransition = false } = {}) {
+      inlineNavigationResumePath() {
+        const anchor = this._inlineNavigationAnchor;
+        if (!this.inlineEditor || !anchor || anchor.run !== this._editorOpenRun
+          || anchor.query !== this._fileSearchAppliedText || !this.draftScopeCurrent(anchor.scope)) return null;
+        const path = anchor.scope.filepath;
+        return this.selectedFilepath === path && this.descsDisplay.some(row => row.filepath === path) ? path : null;
+      },
+      async finishInlineSession({ promote = true, ownedTransition = false, fromFocusLoss = false } = {}) {
         if (!promote) {
           this._editorOpenCancelRevision = (this._editorOpenCancelRevision || 0) + 1;
           this._inlineRequestedPath = null;
@@ -694,6 +702,7 @@
         if (!this.inlineActive) return true;
         if (!ownedTransition) this.inlineTransitionBusy = true;
         const session = this._draftSession, run = this._editorOpenRun, path = this.editorCurrentEditingDesc?.filepath;
+        const navigationAnchor = fromFocusLoss && session ? { scope: session.scope, run, query: this._fileSearchAppliedText } : null;
         const current = () => this._draftSession === session && this._editorOpenRun === run && (!session || this.draftScopeCurrent(session.scope));
         this._inlineFinishing = (async () => {
           try {
@@ -705,6 +714,7 @@
             } else if (!await this.flushEditorDraft() || !current()) return false;
             if (!current() || !await this.flushEditorDraft() || !current()) return false;
             if (this.inlineDraftError) return false;
+            this._inlineNavigationAnchor = navigationAnchor;
             this.inlineActive = false; this.closeHlPopup(); this._collaboration?.leaveEdit(); this.endDictionaryEdit();
             this._draftSession = null; this._inlineHeldRows = null;
             this.filterDesc({ changedFilepaths: [path], draftOnly: true }); return true;

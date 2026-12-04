@@ -30,7 +30,8 @@ module.exports=async function({page,settle,fixtureArtifacts,results,screenshots}
         const name=sheet+' '+theme+' '+(full?'full':'inline'),picker=()=>page.getByRole('combobox',{name:'All worksheet class variants'}),
             bulk=()=>page.getByRole('button',{name:'Review blank variants (10)',exact:true}),
             blank=()=>page.locator('[data-ct-target="regular-DexFour"]');
-        assert.equal(await page.locator('.ctClassVariantsHeader small').innerText(),'2 translated · 10 use English',name);
+        await page.locator('.ctClassVariants .ctVariantToggle').click();await settle();
+        assert.equal(await page.locator('.ctVariantPanel > .ctVariantSummary').first().innerText(),'2 translated · 10 use English',name);
         await picker().selectOption('regular-DexFour');await settle();
         assert.equal(await blank().inputValue(),' \t',name+': whitespace remains exact');
         assert.equal(await blank().getAttribute('placeholder'),'-- Use English --');
@@ -101,7 +102,7 @@ module.exports=async function({page,settle,fixtureArtifacts,results,screenshots}
         const name=sheet+' '+theme+' '+(full?'full':'inline')+' '+forms.length+' generic defaults',blank=page.locator('[data-ct-target="regular-DexFour"]');
         assert.equal(await blank.getAttribute('placeholder'),'-- Use generic --',name);
         assert.equal(await page.locator('.ctTarget .ctEnglishPlaceholder').innerText(),'-- Use generic --');
-        assert.equal(await page.locator('.ctClassVariantsHeader small').innerText(),'2 translated · 10 use generic');
+        assert.equal(await page.locator('.ctVariantPanel > .ctVariantSummary').first().innerText(),'2 translated · 10 use generic');
         assert.equal(await page.getByRole('button',{name:/Review blank variants/}).count(),0);
         assert.equal(await page.locator('.ctClassVariants .ctTarget').getByRole('button',{name:'Mark reviewed',exact:true}).count(),0);
         const preview=await page.evaluate(()=>{const host=window.__ctLayoutFixture,field=host.ctCurrentUnit.fields.find(field=>field.id==='regular-DexFour');return {value:host.ctPreviewValue(field),

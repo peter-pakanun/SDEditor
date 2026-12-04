@@ -3274,6 +3274,31 @@ test('inline Ctrl+Arrow navigation follows sorted rows across pages and focuses 
   assert.equal(editor.editorCurrentEditingDesc.filepath, rows[1].filepath); assert.equal(editor.currentPage, 2);
 });
 
+test('F1 and F2 continue from a selected inline row after the editor closes on focus loss', async t => {
+  for (const [key, destination] of [['F1', 0], ['F2', 2]]) {
+    const { editor, rows, window, document, documentListeners, calls } = await inlineNavigationHarness({ current: 'second' });
+    window.InlineEditor.mixin.mounted.call(editor);
+    t.after(() => window.InlineEditor.mixin.beforeUnmount.call(editor));
+    const target = editor.$refs.searchInput = { tagName: 'INPUT', closest: () => null };
+    editor.editorBlocks[0].translation = 'Save the selected row on blur';
+    document.activeElement = target;
+    documentListeners.get('focusin').handler({ target });
+    assert.equal(await editor._inlineFinishing, true);
+    assert.equal(editor.inlineActive, false);
+    assert.equal(editor.selectedFilepath, rows[1].filepath);
+    assert.equal(editor.searchText, '');
+
+    const navigate = editor.saveAndSkipFile;
+    let pending;
+    editor.saveAndSkipFile = (...args) => pending = navigate.apply(editor, args);
+    editor.handleKeydown({ key, code: key, target, preventDefault() {} });
+    assert.equal(await pending, true);
+    assert.equal(editor.editorCurrentEditingDesc.filepath, rows[destination].filepath, key);
+    assert.equal(editor.currentPage, destination + 1);
+    assert.equal(calls.promotions.length, 1, 'Blur saved the row exactly once');
+  }
+});
+
 test('inline attention jumps use the existing guarded promotion and retain context rows', async () => {
   const { editor, rows, calls } = await inlineNavigationHarness();
   editor.filteredDescs = editor.filteredDescs.map(row => ({ ...row, isMissing: row.filepath === rows[2].filepath, isDropped: false, hasDiagnosticError: false, hasDiagnosticWarning: false }));
