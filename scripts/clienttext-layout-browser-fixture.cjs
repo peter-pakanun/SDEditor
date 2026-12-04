@@ -674,7 +674,7 @@ async function run() {
             await page.evaluate(inline=>{
                 const host=window.__ctLayoutFixture;host.ctStartClassVariantFixture(true);
                 const unit=Vue.markRaw({...host.ctCurrentUnit,sheet:'CharacterTextAudio',fields:host.ctCurrentUnit.fields
-                    .map((field,index)=>index?{...field,required:true,originalMissing:true}:field)});
+                    .map((field,index)=>index?{...field,required:true,originalMissing:true,outdated:index<=3}:field)});
                 host.ctUnits=Vue.markRaw([unit]);host._ctUnitIndex=Vue.markRaw(new Map([[unit.id,unit]]));
                 host.ctSheet='';host.ctSelection='';host.inlineEditor=inline;host.ctInlineClosed=true;
             },inline);await settle();
@@ -685,9 +685,19 @@ async function run() {
             await page.waitForFunction(()=>document.activeElement?.dataset.ctTarget==='regular-StrFour');
             assert.equal(await page.evaluate(()=>window.__ctLayoutFixture.ctEditor),!inline);
             assert.equal(await page.getByRole('combobox',{name:'All worksheet class variants'}).locator('option').count(),12);
-            results.push({name:'CharacterTextAudio list shortcut opens all twelve blank variants in the '+(inline?'inline':'full')+' editor'});
+            const bulk=page.getByRole('button',{name:'Review blank variants (3)',exact:true});
+            if(inline)await bulk.click();else await bulk.press('Enter');
+            await page.getByText('3 blank variants reviewed · Save to apply',{exact:true}).waitFor();
+            assert.equal(await bulk.count(),0);
+            assert.deepEqual(await page.evaluate(()=>{
+                const host=window.__ctLayoutFixture;
+                return {reviewed:Object.keys(host.ctReviewed),blank:host.ctCurrentUnit.fields.slice(1).every(field=>host.ctValues[field.id]===''),
+                    outdated:host.ctStatus().outdated,missing:host.ctStatus().missing};
+            }),{reviewed:['regular-StrFour','regular-IntFour','regular-DexFour'],blank:true,outdated:true,missing:true});
+            assert.equal(await page.locator('[data-ct-target="regular-StrFour"]').evaluate(input=>document.activeElement===input),true);
+            results.push({name:'CharacterTextAudio list shortcut and bulk review stage only the three blank Outdated variants in the '+(inline?'inline':'full')+' editor'});
         }
-        await page.evaluate(()=>{window.__ctLayoutFixture.inlineEditor=true;});
+        await page.evaluate(()=>{const host=window.__ctLayoutFixture;host.inlineEditor=true;host.ctReviewed={};host.ctDraftDirty=false;});
         for(const theme of ['light','grey','dark','modern-dark'])for(const full of [false,true]){
             await page.setViewportSize({width:1100,height:900});
             await page.evaluate(({theme,full})=>{document.documentElement.setAttribute('data-theme',theme);const host=window.__ctLayoutFixture;

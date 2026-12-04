@@ -1623,7 +1623,6 @@
                 return this.ctClassFields(group).filter(field=>this.ctClassFallback(field)?.kind==='generic'
                     && (this.ctFieldStatus(field).missing || this.ctFieldStatus(field).outdated));
             },
-            ctBlankEnglishVariants(group) { return this.ctClassFields(group).filter(field=>this.ctClassUsesEnglish(field)); },
             ctClassVariantCounts(group) {
                 const fields=this.ctClassFields(group),fallbacks=fields.map(field=>this.ctClassFallback(field)),blank=fallbacks.filter(item=>item?.kind==='english').length,
                     generic=fallbacks.filter(item=>item?.kind==='generic').length,mixed=fallbacks.filter(item=>item?.kind==='mixed').length;
@@ -1631,11 +1630,15 @@
                     ? [this.ctPopulatedVariants(group).length+' translated',...(generic?[generic+' use generic']:[]),...(mixed?[mixed+' use generic / English']:[]),...(blank?[blank+' use English']:[])].join(' · ')
                     : this.ctPopulatedVariants(group).length+' populated / '+fields.length+' available';
             },
+            ctBlankOutdatedVariants(group) {
+                return this.ctClassFields(group).filter(field=>this.ctFieldStatus(field).outdated
+                    && !String(this.ctValues[field.id] ?? '').trim() && this.ctClassFallback(field)?.kind!=='generic');
+            },
             ctBlankVariantsToReview(group) {
-                return this.ctBlankEnglishVariants(group).filter(field=>this.ctFieldStatus(field).outdated && this.ctReviewed[field.id]!==this.ctReviewHash(field));
+                return this.ctBlankOutdatedVariants(group).filter(field=>this.ctReviewed[field.id]!==this.ctReviewHash(field));
             },
             ctStagedBlankVariantReviews(group) {
-                return this.ctBlankEnglishVariants(group).filter(field=>this.ctFieldStatus(field).outdated && this.ctReviewed[field.id]===this.ctReviewHash(field));
+                return this.ctBlankOutdatedVariants(group).filter(field=>this.ctReviewed[field.id]===this.ctReviewHash(field));
             },
             ctBlankVariantReviewBlocked(group) {
                 return !this.ctVariantGroupCurrent(group) || !!this._ctSaveJob || !!this.ctRecoveryBusy || !!this.ctPendingSharedRecovery()
@@ -4107,7 +4110,7 @@
                             <small class="ctVariantSummary">{{ host.ctClassVariantCounts(group) }}</small>
                             <small v-if="host.ctGenericVariantsToSave(group).length" class="ctVariantSummary">Save to apply generic fallback for {{ host.ctGenericVariantsToSave(group).length }} blank class variants.</small>
                             <button v-if="host.ctBlankVariantsToReview(group).length" type="button" class="ctReviewBlankVariants" :disabled="host.ctBlankVariantReviewBlocked(group)"
-                                v-tooltip="'Blank class variants use generic defaults where available and English for missing defaults. Mark these variants reviewed for the current source; Save applies the review.'"
+                                v-tooltip="'Confirm the blank Outdated class variants in this group can stay blank. Save applies the reviews.'"
                                 @click.stop="host.ctReviewBlankVariants(group,$event)">Review blank variants ({{ host.ctBlankVariantsToReview(group).length }})</button>
                             <small v-if="host.ctStagedBlankVariantReviews(group).length" class="ctVariantSummary" role="status">{{ host.ctStagedBlankVariantReviews(group).length }} blank variant{{ host.ctStagedBlankVariantReviews(group).length === 1 ? '' : 's' }} reviewed · Save to apply</small>
                             <div v-if="host.ctPopulatedVariants(group).length" class="ctVariantTabs" role="tablist" aria-label="Populated class variants">

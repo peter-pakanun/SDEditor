@@ -2452,7 +2452,7 @@ function dialogueVariantUnit(generic='',sheet='NPCTalkDialogueTextAudio'){
 
 test('dialogue class blanks show English fallback in fields, picker, grouped list and preview without changing raw text or Eng eligibility',()=>{
     const original=dialogueVariantUnit(),{app,window}=keyboardHarness(original),group=app.ctFieldGroups[0],
-        blank=app.ctBlankEnglishVariants(group)[0],translated=app.ctPopulatedVariants(group)[0];
+        blank=app.ctClassFields(group).find(field=>app.ctClassUsesEnglish(field)),translated=app.ctPopulatedVariants(group)[0];
     app.ctValues[blank.id]=' \t\r\n';const before=JSON.stringify([original,app.ctValues,app.ctReviewed,app.ctSaved]);
     const controller=app.ctFieldController(blank);
     assert.equal(controller.field.placeholder,'-- Use English --');assert.equal(controller.field.dataAttrs['data-ct-use-english'],true);
@@ -2469,24 +2469,29 @@ test('dialogue class blanks show English fallback in fields, picker, grouped lis
     app.ctValues[blank.id]='NONEXISTENT';assert.equal(app.ctClassUsesEnglish(blank),false);assert.equal(app.ctPreviewValue(blank),'NONEXISTENT');
     assert.equal(controller.field.placeholder,'Optional translation');assert.equal(app.ctClassVariantCounts(group),'3 translated · 9 use English');
     const gender=dialogueVariantUnit();gender.role='gender';gender.sheet+='_Gender';const genderHost=keyboardHarness(gender).app;
-    assert.equal(genderHost.ctBlankEnglishVariants(genderHost.ctFieldGroups[0]).length,10,'the matching Gender worksheet retains the same class fallback');
+    assert.equal(gender.fields.filter(field=>genderHost.ctClassUsesEnglish(field)).length,10,'the matching Gender worksheet retains the same class fallback');
     for(const change of [unit=>unit.sheet='NPCs',unit=>unit.sheet='NPCTalk',
         unit=>unit.fields.forEach(field=>field.form='MS'),unit=>unit.fields.forEach(field=>field.source=''),
         unit=>unit.fields.forEach(field=>field.source='[NOAUDIO]'),unit=>unit.fields.forEach(field=>field.source='[DNT] internal')]){
         const other=dialogueVariantUnit();change(other);const host=keyboardHarness(other).app;
-        assert.equal(host.ctFieldGroups.flatMap(group=>host.ctBlankEnglishVariants(group)).length,0);
+        assert.equal(other.fields.filter(field=>host.ctClassUsesEnglish(field)).length,0);
     }
     app.gameVersion='poe1';assert.equal(app.ctClassUsesEnglish(blank,original,''),false);
 });
 
-test('bulk dialogue review checkpoints only blank current-source reviews until Save, preserving individual translated review and exact blank targets',async()=>{
-    const original=dialogueVariantUnit(),f=fixture();await f.store.import(scope,{units:[original],assets:[asset]});
+for(const sheet of ['NPCTalkDialogueTextAudio','CharacterTextAudio'])test(sheet+' bulk review saves only blank Outdated variants and preserves exact targets',async()=>{
+    const original=dialogueVariantUnit('',sheet),f=fixture(),[whitespace,unmarked,missingOnly]=original.fields.filter(field=>field.kind==='form' && !field.target);
+    whitespace.target=' \t\r\n';unmarked.outdated=false;
+    Object.assign(missingOnly,{outdated:false,required:true,originalMissing:true});
+    await f.store.import(scope,{units:[original],assets:[asset]});
     const {app,mixin}=keyboardHarness(original);app._ctStore=f.store;app.ctSync=()=>{};app.ctLoadMemory=()=>{};
     app.ctFlushDraft=mixin.methods.ctFlushDraft.bind(app);
-    const group=app.ctFieldGroups[0],blanks=app.ctBlankEnglishVariants(group),translated=app.ctPopulatedVariants(group),values=clone(app.ctValues);
+    const group=app.ctFieldGroups[0],blanks=original.fields.filter(field=>field.kind==='form' && field.outdated && !field.target.trim()),
+        translated=app.ctPopulatedVariants(group),values=clone(app.ctValues);
+    assert.deepEqual(Array.from(app.ctBlankVariantsToReview(group)),blanks);
     let checkpoints=0;app.ctQueueDraft=()=>{checkpoints++;};
     assert.equal(app.ctReviewBlankVariants(group),true);assert.equal(checkpoints,1);assert.equal(app.ctDraftDirty,true);
-    assert.equal(Object.keys(app.ctReviewed).length,10);assert.deepEqual(app.ctValues,values);
+    assert.deepEqual(Object.keys(app.ctReviewed),blanks.map(field=>field.id));assert.deepEqual(app.ctValues,values);
     assert.equal(app.ctBlankVariantsToReview(group).length,0);assert.equal(app.ctReviewBlankVariants(group),false);
     for(const field of blanks)assert.equal(app.ctReviewed[field.id],S.sourceHash(field.source));
     for(const field of translated)assert.equal(app.ctReviewed[field.id],undefined);
@@ -2498,13 +2503,14 @@ test('bulk dialogue review checkpoints only blank current-source reviews until S
     assert.deepEqual(saved.values,values);assert.equal(app.ctStatus().outdated,true);
     for(const field of blanks)assert.equal(app.ctStatus().fields[field.id].outdated,false);
     for(const field of translated)assert.equal(app.ctStatus().fields[field.id].outdated,true);
+    assert.equal(app.ctStatus().fields[missingOnly.id].missing,true);
     const fresh=keyboardHarness(original,{ctSaved:{[original.id]:saved}}).app;
     assert.equal(fresh.ctBlankVariantsToReview(fresh.ctFieldGroups[0]).length,0,'saved reviews survive reopening');
     for(const field of [original.fields[0],...translated])app.ctMarkReviewed(field);
     assert.equal(await app.ctSave(),true);assert.equal(app.ctStatus().outdated,false);
     const current=(await f.store.getSaved(scope))[original.id],history=await f.store.listHistory(scope,original.id);
     assert.deepEqual(history[0].after.reviewed,current.reviewed);assert.deepEqual(current.values,values);
-    for(const field of blanks)assert.equal(current.values[field.id],'');
+    assert.equal(current.values[whitespace.id],' \t\r\n');
     assert.equal(S.statusFor({...original,fields:original.fields.map(field=>({...field,source:'Changed English'}))},current).outdated,true,'review cannot approve a later source');
 });
 
@@ -2518,7 +2524,7 @@ test('bulk dialogue review fences stale groups and blocks conflicts, pending sav
     }
     const {app}=keyboardHarness(dialogueVariantUnit()),old=app.ctFieldGroups[0];
     app._ctUnitIndex.set(app.ctSelection,clone(app.ctCurrentUnit));assert.equal(app.ctReviewBlankVariants(old),false);assert.deepEqual(app.ctReviewed,{});
-    const group=app.ctFieldGroups[0],blank=app.ctBlankEnglishVariants(group)[0];blank.required=true;
+    const group=app.ctFieldGroups[0],blank=app.ctBlankVariantsToReview(group)[0];blank.required=true;
     assert.equal(app.ctReviewBlankVariants(group),true);
     assert.equal(S.statusFor(app.ctCurrentUnit,{values:app.ctValues,reviewed:app.ctReviewed}).fields[blank.id].missing,true,'reviewing a blank does not erase separately required translation workload');
 });
