@@ -2514,6 +2514,35 @@ for(const sheet of ['NPCTalkDialogueTextAudio','CharacterTextAudio'])test(sheet+
     assert.equal(S.statusFor({...original,fields:original.fields.map(field=>({...field,source:'Changed English'}))},current).outdated,true,'review cannot approve a later source');
 });
 
+for(const sheet of ['CharacterTextAudio','OtherClassVariantSheet'])test(sheet+' can save a new base draft and complete blank class cells together',async()=>{
+    const original=dialogueVariantUnit('',sheet),[base,blank,otherBlank]=original.fields,f=fixture();
+    for(const field of [blank,otherBlank])Object.assign(field,{required:true,originalMissing:true,outdated:false});
+    blank.target=' \t';
+    await f.store.import(scope,{units:[original],assets:[asset]});
+    const {app,mixin}=keyboardHarness(original,{ctPolicy:{clientTextBaseVariant:S.BASE_VARIANT_PROTOCOL}});
+    app._ctStore=f.store;app.ctSync=()=>{};app.ctLoadMemory=()=>{};app.ctFlushDraft=mixin.methods.ctFlushDraft.bind(app);
+    const group=app.ctFieldGroups[0];
+    assert.deepEqual(Array.from(app.ctBaseVariantCandidates(group)),[blank,otherBlank]);
+    assert.match(app.ctBaseVariantActionReason(group,[blank,otherBlank]),/Complete the base translation/);
+    assert.equal(await app.ctChooseBaseVariants(group),false);
+    app.ctValues[base.id]='New base [Keyword] {0}';app.ctEdited(base);
+    assert.equal(app.ctBaseVariantActionReason(group,[blank,otherBlank]),'');
+    assert.deepEqual(await f.store.getSaved(scope),{});
+    assert.equal(await app.ctChooseBaseVariants(group),true);
+    const saved=(await f.store.getSaved(scope))[original.id],approval=saved.englishIntent[blank.id];
+    assert.equal(saved.values[base.id],'New base [Keyword] {0}');assert.equal(saved.values[blank.id],' \t');assert.equal(saved.values[otherBlank.id],'');
+    assert.equal(approval.reason,S.BASE_VARIANT_REASON);
+    assert.equal(app.ctFieldStatus(blank).missing,false);assert.equal(app.ctFieldStatus(blank).baseVariant,true);assert.equal(app.ctUsesEnglish(blank),false);
+    assert.equal(app.ctClassFallback(blank).label,'Use base translation');
+    assert.equal(app.ctFieldStatus(app.ctPopulatedVariants(group)[0]).outdated,true,'populated class translations keep their own review');
+    assert.equal(S.fillFor(blank,saved.values[blank.id],saved,app.ctFieldStatus(blank)),'D9D9D9');
+    assert.equal(S.statusFor(original,{...saved,values:{...saved.values,[base.id]:''}}).fields[blank.id].missing,true);
+    assert.equal((await f.store.getOutbox(scope))[0].englishEligibility.fields[blank.id].eligible,true);
+    assert.equal(await app.ctChooseBaseVariants(group,true),true);
+    assert.equal(app.ctFieldStatus(blank).missing,true);
+    assert.equal((await f.store.getSaved(scope))[original.id].values[blank.id],' \t');
+});
+
 test('bulk dialogue review fences stale groups and blocks conflicts, pending saves, history and MTL without partial review',()=>{
     for(const block of [app=>app.ctBusy=true,app=>app.ctBrowseBusy=true,app=>app.ctHistoryViewer={},app=>app._ctSaveJob={},
         app=>app.ctRecoveryBusy=true,app=>app.ctChoices=[{fieldId:app.ctCurrentUnit.fields[1].id}],

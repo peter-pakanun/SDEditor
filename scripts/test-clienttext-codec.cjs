@@ -525,6 +525,26 @@ test('class workload fills distinguish optional blank, missing and reviewed outd
     assert.equal(field(unresolved, 'Text', 'DexFour').originalFill, 'FF9966');
 });
 
+test('explicit base translation exports red class cells blank with a gray fill',async()=>{
+    const bytes=await workbook({normal:classDialogue()}),options={filename:'German.xlsx'},
+        parsed=await Codec.parseWorkbook(bytes,options),original=get(parsed,'dialogue'),
+        missing=field(original,'Text','IntFour'),outdated=field(original,'Text','DexFour'),values=State.valuesFor(original),
+        reviewed={[missing.id]:State.sourceHash(missing.source)};
+    const decision=State.applyEnglishActions(original,null,values,{[missing.id]:{action:'use_base',sourceHash:reviewed[missing.id]}},'approve-base','poe2');
+    const saved={[original.id]:{values,reviewed,englishIntent:decision.englishIntent,saved:false}};
+    assert.equal(State.statusFor(original,{...saved[original.id],values:{...values,[field(original,'Text','FS').id]:''}}).fields[missing.id].missing,true);
+    const changed={...original,fields:original.fields.map(item=>({...item,source:item.source+' changed'}))};
+    const carried=State.carryForward(original,changed,saved[original.id]);
+    assert.equal(carried.englishIntent[missing.id].state,'needs_review');
+    assert.equal(State.statusFor(changed,carried).fields[missing.id].missing,true);
+    const result=get(await Codec.parseWorkbook(await Codec.exportWorkbook(bytes,parsed,saved),options),'dialogue');
+    assert.equal(field(result,'Text','IntFour').target,'');
+    assert.equal(field(result,'Text','IntFour').originalFill,'D9D9D9');
+    assert.equal(field(result,'Text','IntFour').originalMissing,false);
+    assert.equal(field(result,'Text','DexFour').originalFill,outdated.originalFill);
+    assert.equal(field(result,'Text','MS').target,field(original,'Text','MS').target);
+});
+
 for(const sheetName of ['NPCTextAudio_Gender','NPCTalkDialogueTextAudio_Gender'])test(sheetName+' generic dialogue export preserves blank overrides and all Gender defaults while removing inherited orange fill',async()=>{
     const bytes=await workbook({normal:classDialogue()});
     // The workbook helper uses Normal as its ordinary sheet name.

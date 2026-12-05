@@ -23,7 +23,7 @@
   // No stores are removed and no authored records or retry bodies are rewritten.
   // v26 fences older writers before private SD MTL review acceptance joins atomic saves.
   // v27 fences writers unaware of private ClientText TM review candidates.
-  const DB_VERSION = 28;
+  const DB_VERSION = 29;
   const runtime = typeof window === 'object' ? window : self;
   const migrationListeners = new Set(), migrationActivities = new Map();
   const tmListeners = new Set();

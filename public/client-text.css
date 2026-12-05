@@ -172,7 +172,7 @@
 .ctFormGrid { width:100%; table-layout:fixed; border-collapse:collapse; cursor:default; font:inherit; }.ctFormGrid th:first-child { width:3em; white-space:nowrap; }.ctFormGrid th,.ctFormGrid td { padding:5px; vertical-align:top; border:1px solid var(--ui-border); }.ctFormGrid th { text-align:center; }.ctFormGrid > tbody > tr > th { vertical-align:middle; }
 .ctNamedFormGrid th:first-child { width:7em; }
 .ctClassVariants { margin-top:8px; min-width:0; }.ctClassVariantsHeader { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; }.ctVariantSummary { display:block; margin-top:4px; color:var(--ui-muted); font-size:11px; }.ctClassVariantsHeader .ctVariantSummary { margin-top:0; }
-.ctVariantToggle { display:inline-flex; align-items:center; gap:5px; align-self:flex-start; padding:4px 7px; font-size:12px; line-height:1.4; text-align:start; }
+.ctVariantToggle,.ctBaseVariantSave { display:inline-flex; align-items:center; gap:5px; align-self:flex-start; padding:4px 7px; font-size:12px; line-height:1.4; text-align:start; }
 .ctVariantToggle svg { width:14px; height:14px; flex:none; stroke:currentColor; stroke-width:2; fill:none; stroke-linecap:round; stroke-linejoin:round; }
 .ctVariantToggle[aria-expanded="true"] svg { transform:rotate(90deg); }
 .ctBrowseVariants { margin-inline-start:5px; }

@@ -674,8 +674,9 @@ async function run() {
             await page.evaluate(inline=>{
                 const host=window.__ctLayoutFixture;host.ctStartClassVariantFixture(true);
                 const unit=Vue.markRaw({...host.ctCurrentUnit,sheet:'CharacterTextAudio',fields:host.ctCurrentUnit.fields
-                    .map((field,index)=>index?{...field,required:true,originalMissing:true,outdated:index<=3}:field)});
+                    .map((field,index)=>index?{...field,required:true,originalMissing:true,outdated:index<=3}:{...field,target:'',originalMissing:true})});
                 host.ctUnits=Vue.markRaw([unit]);host._ctUnitIndex=Vue.markRaw(new Map([[unit.id,unit]]));
+                host.ctPolicy={clientTextBaseVariant:ClientTextState.BASE_VARIANT_PROTOCOL};
                 host.ctSheet='';host.ctSelection='';host.inlineEditor=inline;host.ctInlineClosed=true;
             },inline);await settle();
             const row=page.locator('tr[data-unit-id="regular-class-layout-record"]');
@@ -695,7 +696,14 @@ async function run() {
                     outdated:host.ctStatus().outdated,missing:host.ctStatus().missing};
             }),{reviewed:['regular-StrFour','regular-IntFour','regular-DexFour'],blank:true,outdated:true,missing:true});
             assert.equal(await page.locator('[data-ct-target="regular-StrFour"]').evaluate(input=>document.activeElement===input),true);
-            results.push({name:'CharacterTextAudio list shortcut and bulk review stage only the three blank Outdated variants in the '+(inline?'inline':'full')+' editor'});
+            await page.locator('.ctClassVariantsHeader [aria-expanded="true"]').click();
+            const useBase=page.getByRole('button',{name:'Save and use base (12)',exact:true});
+            assert.equal(await useBase.isVisible(),true,'The base action is visible with the picker collapsed');
+            assert.equal(await useBase.isDisabled(),true);
+            await page.locator('[data-ct-target="class-regular"]').fill('New base translation');
+            assert.equal(await useBase.isEnabled(),true,'Typing the base translation enables the action before Save');
+            assert.equal(await page.evaluate(()=>window.__ctLayoutFixture.ctStatus().missing),true);
+            results.push({name:'CharacterTextAudio bulk review and visible use-base action respond to the live draft in the '+(inline?'inline':'full')+' editor'});
         }
         await page.evaluate(()=>{const host=window.__ctLayoutFixture;host.inlineEditor=true;host.ctReviewed={};host.ctDraftDirty=false;});
         for(const theme of ['light','grey','dark','modern-dark'])for(const full of [false,true]){

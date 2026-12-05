@@ -617,7 +617,7 @@ async function run() {
             const target = form => workspace.getByRole('textbox', { name: 'Text ' + form, exact: true });
             const picker = () => workspace.getByRole('combobox', { name: 'All worksheet class variants', exact: true });
             const variantRow = workspace.locator('tr[data-unit-id]').filter({has:page.getByRole('button',{name:'variant-fixture',exact:true})});
-            const toggle = () => workspace.locator('.ctClassVariants .ctVariantToggle');
+            const toggle = () => workspace.locator('.ctClassVariants .ctVariantToggle[aria-expanded]');
             const choose = async record => {
                 if (await page.evaluate(() => window.__clientFixtureApp.inlineEditor))
                     await workspace.locator('.ctTable > tbody > tr').filter({ has: page.getByRole('button', { name: record, exact: true }) }).click({ position: { x: 5, y: 5 } });
@@ -716,10 +716,24 @@ async function run() {
                         if(full){await page.keyboard.press('Escape');await page.waitForFunction(()=>!window.__clientFixtureApp.ctEditor && !window.__clientFixtureApp.ctBusy);}
                     }
                 }
+                await choose('variant-fixture');
+                const useBase=workspace.getByRole('button',{name:'Save and use base (1)',exact:true});
+                assert.equal(await useBase.isDisabled(),true);
+                await target('FS').fill('Draft feminine default');
+                assert.equal(await useBase.isEnabled(),true,'A live base draft makes the action available');
+                await useBase.click();
+                const baseReview={unitId:id('variant-fixture'),field:fieldId('DexFour'),defaultField:fieldId('FS')};
+                await page.waitForFunction(({unitId,field})=>window.__clientFixtureApp.ctSaved[unitId]?.englishIntent?.[field]?.reason==='base_translation',baseReview);
+                assert.deepEqual(await page.evaluate(async({unitId,field,defaultField})=>{
+                    const vm=window.__clientFixtureApp,work=(await vm._ctStore.getSaved(vm.ctWorkspace.scope))[unitId];
+                    return {defaultText:work.values[defaultField],variant:work.values[field],resolved:vm.ctStatus().fields[field].missing===false,
+                        selection:vm.ctSelection,editorOpen:vm.ctEditor || !vm.ctInlineClosed};
+                },baseReview),{defaultText:'Draft feminine default',variant:'',resolved:true,selection:baseReview.unitId,editorOpen:true});
                 assert.deepEqual(failures,[]);
                 console.log(JSON.stringify({status:'PASS',classEditorOpeningOnly:true,normalMode:true,checks,screenshots,
                     results:['Default forms stay visible through class selection, worksheet navigation and editor opening, without a toggle',
-                        'Click/Enter focus the first form; Ctrl+Enter/Escape preserve the exact class field and caret']},null,2));return;
+                        'Click/Enter focus the first form; Ctrl+Enter/Escape preserve the exact class field and caret',
+                        'One action saves a live base draft and completes the blank variant while keeping the record open']},null,2));return;
             }
             await picker().selectOption(fieldId('DexIntFour')); await active('DexIntFour'); await target('DexIntFour').fill('[');
             const completion = page.getByRole('listbox', { name: 'Highlights', exact: true }); await completion.waitFor();

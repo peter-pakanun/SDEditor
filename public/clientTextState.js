@@ -117,6 +117,8 @@
 
     const ENGLISH_INTENT_PROTOCOL = 'clienttext-use-english-v1';
     const ENGLISH_ELIGIBILITY_PROTOCOL = 'clienttext-english-eligibility-v1';
+    const BASE_VARIANT_PROTOCOL = 'clienttext-base-variant-v1';
+    const BASE_VARIANT_REASON = 'base_translation';
     const intentMap = saved => saved?.englishIntent || saved?.provenance?.englishIntent || {};
     const intentHash = field => field.sourceHash || sourceHash(field.source);
     function englishEligible(field) {
@@ -145,9 +147,10 @@
                 || typeof value.decisionId!=='string' || !value.decisionId || value.decisionId.length>200
                 || value.reason!==undefined && (typeof value.reason!=='string' || value.reason.length>120))
                 throw new TypeError('Use English decision identity is invalid.');
-            const incompatible=value.state==='active' && (!englishEligible(field) || value.sourceHash!==intentHash(field) || options.values && String(options.values[id] ?? '').trim());
+            const eligible=value.reason===BASE_VARIANT_REASON ? baseVariantEligible(unit,field) : englishEligible(field);
+            const incompatible=value.state==='active' && (!eligible || value.sourceHash!==intentHash(field) || options.values && String(options.values[id] ?? '').trim());
             if(incompatible && !options.historical && !options.received)throw new TypeError('Use English does not match the current blank text field.');
-            result[id]=options.received && incompatible?{...copy(value),state:'needs_review',reason:!englishEligible(field)?'unsupported_field':value.sourceHash!==intentHash(field)?'source_changed':'target_changed'}:copy(value);
+            result[id]=options.received && incompatible?{...copy(value),state:'needs_review',reason:!eligible?'unsupported_field':value.sourceHash!==intentHash(field)?'source_changed':'target_changed'}:copy(value);
         }
         return result;
     }
@@ -165,14 +168,17 @@
             const field=unit.fields.find(field=>field.id===id);
             if (!field || !action
                 || Object.keys(action).some(key=>!['action','sourceHash','previousValue'].includes(key))
-                || !['set','revoke'].includes(action.action) || action.sourceHash!==intentHash(field))
+                || !['set','use_base','revoke'].includes(action.action) || action.sourceHash!==intentHash(field))
                 throw new TypeError('Use English is supported only for the current ordinary PoE2 text field.');
             if(action.action==='set' && (game!=='poe2' || !englishEligible(field)))throw new TypeError('Use English is supported only for the current ordinary PoE2 text field.');
             if (action.action==='set' && values[id]!=='') throw new TypeError('Use English must explicitly save an empty target.');
+            if (action.action==='use_base' && (game!=='poe2' || !baseVariantEligible(unit,field) || !baseVariantDefaults(unit,field,values).length
+                || String(values[id] ?? '').trim() || String(before?.values?.[id] ?? field.target ?? '').trim()))
+                throw new TypeError('Use base translation requires a blank class variant and a complete base translation.');
             if (action.previousValue!==undefined && (typeof action.previousValue!=='string' || action.previousValue.length>131072)) throw new TypeError('Invalid previous translation.');
             if (action.action==='revoke' && !intentMap(before)[id]) throw new TypeError('There is no Use English decision to revoke.');
-            result[id]={state:action.action==='set'?'active':'revoked',sourceHash:intentHash(field),decisionId,
-                ...(action.action==='revoke'?{reason:'explicit_revocation'}:{})};
+            result[id]={state:action.action==='revoke'?'revoked':'active',sourceHash:intentHash(field),decisionId,
+                ...(action.action==='use_base'?{reason:BASE_VARIANT_REASON}:action.action==='revoke'?{reason:'explicit_revocation'}:{})};
             changes[id]={action:action.action,...(action.previousValue!==undefined?{previousValue:action.previousValue}:{})};
         }
         normalizeEnglishIntent(unit,result,{values});
@@ -185,11 +191,12 @@
             const field=next.get(id);if(!field)continue;
             let entry=copy(value);
             if (entry.state==='active') {
-                if (!englishEligible(field) || entry.sourceHash!==intentHash(field)) entry={...entry,state:'needs_review',reason:'source_changed'};
+                const useBase=entry.reason===BASE_VARIANT_REASON;
+                if (!(useBase ? baseVariantEligible(nextUnit,field) : englishEligible(field)) || entry.sourceHash!==intentHash(field)) entry={...entry,state:'needs_review',reason:'source_changed'};
                 else if (String(field.target ?? '').trim()) {
                     entry={...entry,state:'needs_review',reason:'upstream_translation'};state.values[id]=field.target;
                     if(!state.conflicts.some(value=>value.fieldId===id))state.conflicts.push({fieldId:id,base:previousUnit.fields.find(f=>f.id===id)?.target ?? '',local:'',upstream:field.target});
-                } else {state.values[id]='';state.reviewed[id]=intentHash(field);}
+                } else if (!useBase) {state.values[id]='';state.reviewed[id]=intentHash(field);}
             }
             if (String(field.target ?? '').trim() && state.values[id]==='') {
                 state.values[id]=field.target;
@@ -416,15 +423,35 @@
         try {const id=JSON.parse(field.id);if(Array.isArray(id) && id.length===2)return id;}catch(_){}
         return [field.group || field.name,field.kind==='form'?field.form:null];
     }
-    function dialogueGenericFields(unit, field, options={}) {
-        if(options.game && options.game!=='poe2' || !['NPCTextAudio','NPCTalkDialogueTextAudio'].includes(String(unit?.sheet || '').replace(/_Gender$/,''))
-            || !unit.fields.includes(field) || field.kind!=='form' || !CLASS_FORMS.includes(fieldForm(field)[1]) || field.audioOnly || audioOnly(field.source))return [];
+    function classVariantDefaults(unit, field) {
+        if(!unit?.fields.includes(field) || field.kind!=='form' || !CLASS_FORMS.includes(fieldForm(field)[1]) || field.audioOnly || audioOnly(field.source))return [];
         const [name]=fieldForm(field),source=field.sourceHash || sourceHash(field.source);
         return unit.fields.filter(candidate=>{
             const [other,form]=fieldForm(candidate);
             return other===name && (candidate.sourceHash || sourceHash(candidate.source))===source
                 && (candidate.kind==='text' || candidate.kind==='form' && ['MS','FS','NS','MP','FP','NP'].includes(form));
         });
+    }
+    function dialogueGenericFields(unit, field, options={}) {
+        if(options.game && options.game!=='poe2' || !['NPCTextAudio','NPCTalkDialogueTextAudio'].includes(String(unit?.sheet || '').replace(/_Gender$/,'')))return [];
+        return classVariantDefaults(unit,field);
+    }
+    function baseVariantEligible(unit,field) {
+        return field?.englishEligible!==false && !!field?.required
+            && (typeof field.source!=='string' || !!canonicalSource(field.source).trim() && !/\bDNT\b/i.test(field.source))
+            && classVariantDefaults(unit,field).length>0;
+    }
+    function baseVariantDefaults(unit,field,values) {
+        const defaults=classVariantDefaults(unit,field).filter(candidate=>!(allowsNonexistent(candidate) && String(values[candidate.id] ?? '').trim()==='NONEXISTENT'));
+        return defaults.length && defaults.every(candidate=>String(values[candidate.id] ?? '').trim()) ? defaults : [];
+    }
+    function baseVariantIntentFor(unit,field,saved,options={},values=valuesFor(unit,saved)) {
+        const decision=intentMap(saved)[field.id];
+        if(options.game && options.game!=='poe2' || saved?.syncRecovery || decision?.reason!==BASE_VARIANT_REASON || decision.state!=='active'
+            || decision.sourceHash!==intentHash(field) || !baseVariantEligible(unit,field) || String(values[field.id] ?? '').trim())return [];
+        if((field.outdated || (saved?.outdated || []).includes(field.id)) && saved?.reviewed?.[field.id]!==intentHash(field))return [];
+        const defaults=baseVariantDefaults(unit,field,values),ids=new Set([field.id,...defaults.map(candidate=>candidate.id)]);
+        return [...(saved?.conflicts || []),...(saved?.provenance?.conflicts || [])].some(conflict=>!conflict.fieldId || ids.has(conflict.fieldId)) ? [] : defaults;
     }
     function dialogueGenericFallback(unit,field,values,options={}) {
         const fields=dialogueGenericFields(unit,field,options).filter(candidate=>!(allowsNonexistent(candidate) && String(values?.[candidate.id] ?? '').trim()==='NONEXISTENT'));
@@ -449,13 +476,13 @@
             const originalMissing = isAbsent(field,field.target) || !!field.originalMissing;
             const assignedOutdated = (!!field.outdated || (saved?.outdated || []).includes(field.id)) && !audioOnly(field.source);
             const rawMissing = isAbsent(field,values[field.id]), english = englishIntentFor(field,saved,options);
-            const generic=inheritsGenericReview(unit,field,saved,options,values);
-            const missing = rawMissing && !english && !generic, outdated = assignedOutdated && !generic && reviewed[field.id] !== sourceHash(field.source);
+            const generic=inheritsGenericReview(unit,field,saved,options,values), baseVariant=baseVariantIntentFor(unit,field,saved,options,values).length>0;
+            const missing = rawMissing && !english && !generic && !baseVariant, outdated = assignedOutdated && !generic && reviewed[field.id] !== sourceHash(field.source);
             // Private workbook imports can describe completed work in their
             // immutable fills, without creating authored records or history.
-            const imported = options.importedCompletion && !missing && !outdated && !generic ? originalCompletionColor(field,values[field.id]) : '';
+            const imported = options.importedCompletion && !missing && !outdated && !generic && !baseVariant ? originalCompletionColor(field,values[field.id]) : '';
             const fieldSaved = savedPresent || !!imported;
-            fields[field.id] = { missing,rawMissing,english,...(generic?{generic:true}:{}),outdated,saved:fieldSaved,
+            fields[field.id] = { missing,rawMissing,english,...(generic?{generic:true}:{}),...(baseVariant?{baseVariant:true}:{}),outdated,saved:fieldSaved,
                 revised:imported === 'revised' || savedPresent && !originalMissing && !assignedOutdated && !audioOnly(field.source) && values[field.id] !== field.target,
                 unchanged:!missing && !outdated && !fieldSaved };
         }
@@ -467,6 +494,7 @@
     // A fill override is separate from Saved: an unchanged complete save does
     // not acquire a completion colour. Null preserves the original cell fill.
     function fillFor(field, value, saved, status) {
+        if(status.baseVariant)return 'D9D9D9';
         if(status.generic)return [FILLS.missing,FILLS.outdated].includes(field.originalFill)?'FFFFFF':null;
         const assignedOutdated = (field.outdated || (saved?.outdated || []).includes(field.id)) && !audioOnly(field.source);
         const reviewed = saved?.reviewed?.[field.id] === sourceHash(field.source);
@@ -480,6 +508,7 @@
         return null;
     }
     function fieldColorFor(field, saved, status) {
+        if(status.baseVariant)return 'filled';
         if(status.generic)return '';
         if (status.missing) return 'missing';
         if (status.outdated) return 'outdated';
@@ -711,5 +740,6 @@
         clientFacts, originalValues, emptySummary, addOriginalSummary, originalCacheKey, buildDescriptors,
         normalizeUnit, compactUnit, normalizeCompact, leafHash, nodeHash, buildManifest, proofFor, verifyWitness,
         ENGLISH_INTENT_PROTOCOL, ENGLISH_ELIGIBILITY_PROTOCOL, englishEligible, englishIntentFor, normalizeEnglishIntent, applyEnglishActions, carryEnglishIntent,
+        BASE_VARIANT_PROTOCOL, BASE_VARIANT_REASON, baseVariantEligible, baseVariantDefaults, baseVariantIntentFor,
         GENERIC_COVERAGE_PROTOCOL, genericCoverageSummaries, normalizeValues, normalizeReviewed, valuesFor, needsSourceReview, dialogueGenericFields, dialogueGenericFallback, inheritsGenericReview, statusFor, counts, carryForward, reviewAudioMarkerChanges, tokenize, maskAudioMarkers, tokenInsertion, extractVariables, variableIdentityKey, diagnose, suggestions, copy };
 });

@@ -819,6 +819,8 @@
                 if((own(input,'englishActions') || Object.keys(before?.englishIntent || before?.provenance?.englishIntent || {}).length) && input.intentProtocol!==S.ENGLISH_INTENT_PROTOCOL)throw new TypeError('Update the editor before changing work with Use English decisions.');
                 if(input.englishActions && input.mtlAcceptances?.length)throw new TypeError('Resolve the MTL candidate separately before using English.');
                 if(input.englishActions && input.tmAcceptances?.length)throw new TypeError('Resolve the TM suggestion separately before using English.');
+                if(Object.entries(input.englishActions || {}).some(([id,action])=>action?.action==='use_base' && reviewed[id]!==action.sourceHash))
+                    throw new TypeError('Using the base translation requires an explicit current-source review.');
                 const intent=S.applyEnglishActions(unit,before,values,input.englishActions,input.jobId,captured.scope.game);
                 if(isLocal(rawScope) && Object.keys(intent.englishIntent).length){if(currentMetadata.localProtocol!==LOCAL_TM_PROTOCOL)currentMetadata.localProtocol=LOCAL_PROTOCOL;put(tx,stores.meta,scope,'meta',currentMetadata,{accountId:captured.scope.accountId});}
                 const policyOnly=!!input.englishActions && S.stableStringify(values)===S.stableStringify(S.valuesFor(unit,before));

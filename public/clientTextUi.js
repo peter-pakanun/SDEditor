@@ -122,7 +122,11 @@
         const createdAt = entry.createdAt || entry.at || record.savedAt || 0;
         const time = typeof createdAt === 'number' ? createdAt : Date.parse(createdAt) || 0;
         const key = origin + ':' + String(entry.id ?? entry.jobId ?? root.ClientTextState.hash([unitId, time, entry.before, record]));
-        return { key, id: entry.id, unitId, origin, action: Object.keys(entry.intentChanges || record.intentChanges || entry.after?.intentChanges || {}).length ? 'Use English decision / translation change' : entry.origin || record.origin || 'save', createdAt: time,
+        const changes=Object.entries(entry.intentChanges || record.intentChanges || entry.after?.intentChanges || {});
+        const baseVariant=changes.some(([id,change])=>change.action==='use_base' ||
+            entry.before?.englishIntent?.[id]?.reason===root.ClientTextState.BASE_VARIANT_REASON);
+        return { key, id: entry.id, unitId, origin, action: baseVariant ? 'Base translation decision'
+            : changes.length ? 'Use English decision / translation change' : entry.origin || record.origin || 'save', createdAt: time,
             actor: copy(entry.actor || {}), intentChanges:Object.fromEntries(Object.entries(entry.intentChanges || record.intentChanges || {}).map(([id,change])=>[id,{...copy(change),label:unit.fields.find(field=>field.id===id)?.name || 'this field'}])), before: historySnapshot(unit, entry.before || null), after: historySnapshot(unit, record),
             ...(entry.syncRecovery?{syncRecovery:copy(entry.syncRecovery),syncRecoveryText:JSON.stringify(entry.syncRecovery,null,2)}:{}),
             context: copy(ctx), provenance: copy(record.provenance || {}), sequence: entry.sequence };
@@ -1608,12 +1612,16 @@
                     && this.ctClassFallback(field,unit,{...(unit===this.ctCurrentUnit?this.ctValues:this.ctValuesFor(unit)),[field.id]:value})?.kind!=='generic';
             },
             ctClassFallback(field,unit=this.ctCurrentUnit,values=unit===this.ctCurrentUnit?this.ctValues:this.ctValuesFor(unit)) {
-                if(!field || !this.ctClassEnglishField(field,unit) || String(values[field.id] ?? '').trim())return null;
-                const defaults=root.ClientTextState.dialogueGenericFields(unit,field,{game:this.gameVersion})
-                    .filter(candidate=>!(root.ClientTextState.allowsNonexistent(candidate) && String(values[candidate.id] ?? '').trim()==='NONEXISTENT'))
+                if(!field || !isClassField(field) || String(values[field.id] ?? '').trim())return null;
+                const state=root.ClientTextState,dialogue=this.ctClassEnglishField(field,unit);
+                const base=this.ctStatus(unit).fields[field.id]?.baseVariant ? state.baseVariantDefaults(unit,field,values) : [];
+                if(!base.length && !dialogue)return null;
+                const candidates=base.length ? base : state.dialogueGenericFields(unit,field,{game:this.gameVersion})
+                    .filter(candidate=>!(state.allowsNonexistent(candidate) && String(values[candidate.id] ?? '').trim()==='NONEXISTENT'));
+                const defaults=candidates
                     .map(candidate=>({field:candidate,english:!String(values[candidate.id] ?? '').trim(),value:String(values[candidate.id] ?? '').trim()?values[candidate.id]:candidate.source}));
                 const translated=defaults.filter(item=>!item.english).length,kind=!translated?'english':translated===defaults.length?'generic':'mixed';
-                return {kind,label:kind==='generic'?'Use generic':kind==='mixed'?'Use generic / English':'Use English',defaults};
+                return {kind,label:base.length?'Use base translation':kind==='generic'?'Use generic':kind==='mixed'?'Use generic / English':'Use English',defaults};
             },
             ctClassFallbackCue(field,value) {
                 const fallback=this.ctClassFallback(field,this.ctCurrentUnit,{...(this.ctInputValues || this.ctValues),[field.id]:value});
@@ -1641,8 +1649,11 @@
                 return this.ctBlankOutdatedVariants(group).filter(field=>this.ctReviewed[field.id]===this.ctReviewHash(field));
             },
             ctBlankVariantReviewBlocked(group) {
+                return this.ctVariantDecisionBlocked(group,this.ctBlankVariantsToReview(group));
+            },
+            ctVariantDecisionBlocked(group,fields) {
                 return !this.ctVariantGroupCurrent(group) || !!this._ctSaveJob || !!this.ctRecoveryBusy || !!this.ctPendingSharedRecovery()
-                    || !!this.ctChoices.length || this.ctBlankVariantsToReview(group).some(field=>this.ctMtlBusy?.(field) || this.ctMtlCandidate?.(field));
+                    || !!this.ctChoices.length || fields.some(field=>this.ctMtlBusy?.(field) || this.ctMtlCandidate?.(field));
             },
             ctReviewBlankVariants(group,event) {
                 if(this.ctBlankVariantReviewBlocked(group))return false;
@@ -1655,6 +1666,40 @@
                 }
                 for(const field of fields)this.ctReviewed[field.id]=this.ctReviewHash(field);
                 this.ctDraftStageFailure=null;this.ctDraftDirty=true;this.ctQueueDraft();return true;
+            },
+            ctBaseVariantCandidates(group) {
+                const state=root.ClientTextState,unit=this.ctCurrentUnit;
+                if(this.gameVersion!=='poe2' || !unit)return [];
+                return this.ctClassFields(group).filter(field=>this.ctFieldStatus(field).missing
+                    && !String(this.ctValues[field.id] ?? '').trim() && state.baseVariantEligible(unit,field));
+            },
+            ctBaseVariantDecisions(group) {
+                return this.ctClassFields(group).filter(field=>{
+                    const decision=this.ctEnglishDecision(field);
+                    return decision?.state==='active' && decision.reason===root.ClientTextState.BASE_VARIANT_REASON;
+                });
+            },
+            ctBaseVariantActionReason(group,fields,revoke=false) {
+                const state=root.ClientTextState;
+                if(!this.ctWorkspace?.scope.groupId.startsWith('local:') && this.ctPolicy?.clientTextBaseVariant!==state.BASE_VARIANT_PROTOCOL)
+                    return 'This action requires a compatible shared-service update.';
+                if(this.ctVariantDecisionBlocked(group,fields) || this.ctDirectPending || this.ctBulkSession
+                    || this._ctMtlAcceptanceClaims?.[this.ctSelection]?.length || this._ctTmClaims?.[this.ctSelection]?.length
+                    || fields.some(field=>this.ctTmPendingCandidate?.(field)))return 'Finish pending work before saving this choice.';
+                if(!revoke && fields.some(field=>!state.baseVariantDefaults(this.ctCurrentUnit,field,this.ctValues).length))
+                    return 'Complete the base translation to use it for blank class variants.';
+                return '';
+            },
+            async ctChooseBaseVariants(group,revoke=false) {
+                const fields=revoke ? this.ctBaseVariantDecisions(group) : this.ctBaseVariantCandidates(group);
+                if(!fields.length || this.ctBaseVariantActionReason(group,fields,revoke))return false;
+                const englishActions={},englishReviewed={...this.ctReviewed};
+                for(const field of fields){
+                    const sourceHash=this.ctReviewHash(field);
+                    englishActions[field.id]={action:revoke?'revoke':'use_base',sourceHash};
+                    if(!revoke)englishReviewed[field.id]=sourceHash;
+                }
+                return this.ctSave(false,{englishActions,englishValues:{...this.ctValues},englishReviewed});
             },
             ctNamedForms(group) { return group.fields.filter(root.ClientTextState.isNamedForm); },
             ctNamedFormLabel(field) { return root.ClientTextState.isNamedForm(field) ? field.form.replace(/ Translation$/, '') : field.form; },
@@ -2308,7 +2353,15 @@
                 return '';
             },
             ctPendingSharedRecovery() { return this.ctSaved[this.ctSelection]?.syncRecovery || null; },
-            ctEnglishWitness(actions) {return {protocol:root.ClientTextState.ENGLISH_ELIGIBILITY_PROTOCOL,fields:Object.fromEntries(Object.keys(actions).map(id=>{const field=this.ctCurrentUnit.fields.find(field=>field.id===id);return [id,{sourceHash:this.ctReviewHash(field),eligible:root.ClientTextState.englishEligible(field) && !isDNTSource(field.source)}];}))};},
+            ctEnglishWitness(actions) {
+                const state=root.ClientTextState,unit=this.ctCurrentUnit;
+                return {protocol:state.ENGLISH_ELIGIBILITY_PROTOCOL,fields:Object.fromEntries(Object.entries(actions).map(([id,action])=>{
+                    const field=unit.fields.find(field=>field.id===id);
+                    const eligible=action.action==='use_base' || this.ctEnglishDecision(field)?.reason===state.BASE_VARIANT_REASON
+                        ? state.baseVariantEligible(unit,field) : state.englishEligible(field);
+                    return [id,{sourceHash:this.ctReviewHash(field),eligible:eligible && !isDNTSource(field.source)}];
+                }))};
+            },
             ctEnglishDecision(field) { return this.ctSaved[this.ctSelection]?.englishIntent?.[field.id] || this.ctSaved[this.ctSelection]?.provenance?.englishIntent?.[field.id]; },
             ctUsesEnglish(field,unit=this.ctCurrentUnit) { return root.ClientTextState.englishIntentFor(field,this.ctSaved[unit?.id],{game:this.gameVersion}); },
             ctEnglishDraftEligible(field) {
@@ -2317,7 +2370,8 @@
             },
             ctEnglishRemovesDecision(field) {
                 const decision=this.ctEnglishDecision(field);
-                return this.ctUsesEnglish(field) || !this.ctEnglishEligible(field) && !!decision && decision.state!=='revoked';
+                return this.ctUsesEnglish(field) || !this.ctEnglishEligible(field) && !!decision && decision.state!=='revoked'
+                    && decision.reason!==root.ClientTextState.BASE_VARIANT_REASON;
             },
             ctEnglishActionReason(field,revoke=this.ctEnglishRemovesDecision(field)) {
                 if(!this.ctActive || !this.ctCurrentUnit?.fields.includes(field))return 'This field is no longer active. Return to the current record before changing Use English.';
@@ -2361,7 +2415,11 @@
                 if(!this.ctCurrent(ctx) || this.ctSelection!==unitId || !pending && !retry)return false;
                 if(mode==='reapply'){
                     const actions=copy(pending.englishActions || pending.requestBody?.englishActions || {}),values=copy(pending.requestBody?.values || pending.values),reviewed=copy(pending.reviewed || {});
-                    for(const [id,action]of Object.entries(actions)){const field=this.ctCurrentUnit.fields.find(field=>field.id===id);action.sourceHash=this.ctReviewHash(field);if(action.action==='set'){values[id]='';reviewed[id]=action.sourceHash;}}
+                    for(const [id,action]of Object.entries(actions)){
+                        const field=this.ctCurrentUnit.fields.find(field=>field.id===id);action.sourceHash=this.ctReviewHash(field);
+                        if(action.action==='set')values[id]='';
+                        if(action.action==='set' || action.action==='use_base')reviewed[id]=action.sourceHash;
+                    }
                     return this.ctSave(false,{englishValues:values,englishReviewed:reviewed,...(Object.keys(actions).length?{englishActions:actions}:{}),pendingResolution:{mode:'reapply',mutationId:pending.mutationId,editorBeforeValues:copy(this.ctValues)}});
                 }
                 if(this.ctDraftDirty && !await this.ctFlushDraft())return false;
@@ -2620,7 +2678,12 @@
                     return false;
                 }
                 if(!this.ctCurrent(ctx)||this.ctSelection!==unitId)return false;
-                if(englishEditorSignature && englishEditorSignature!==JSON.stringify([this.ctValues,this.ctReviewed])){postNotice(this,'ctError','The draft changed before Use English could be saved. Review the current translation and activate Eng again if appropriate.');return false;}
+                if(englishEditorSignature && englishEditorSignature!==JSON.stringify([this.ctValues,this.ctReviewed])){
+                    const message=Object.values(options.englishActions).some(action=>action.action==='use_base')
+                        ? 'The draft changed before this base translation decision could be saved. Review the current text and try again.'
+                        : 'The draft changed before Use English could be saved. Review the current translation and activate Eng again if appropriate.';
+                    postNotice(this,'ctError',message);return false;
+                }
                 const job=existing?.unitId===unitId && existing.scopeKey===scopeKey ? existing : {unitId,scopeKey,id:uuid()};
                 this._ctSaveJob=job;this.ctBusy = true;let submittedSignature;
                 try {
@@ -4103,11 +4166,18 @@
                             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></svg>
                             Class variants ({{ host.ctClassFields(group).length }})
                         </button>
+                        <button v-if="host.ctBaseVariantCandidates(group).length" type="button" class="ctBaseVariantSave"
+                            :disabled="!!host.ctBaseVariantActionReason(group, host.ctBaseVariantCandidates(group))"
+                            :title="host.ctBaseVariantActionReason(group, host.ctBaseVariantCandidates(group)) || 'Save this ID and keep these class variant cells blank.'"
+                            @click.stop="host.ctChooseBaseVariants(group)">Save and use base ({{ host.ctBaseVariantCandidates(group).length }})</button>
                         <small v-if="host.ctVariantSummary(host.ctClassFields(group))" class="ctVariantSummary">{{ host.ctVariantSummary(host.ctClassFields(group)) }}</small>
                     </div>
                     <section :id="host.ctVariantPanelId(group)" v-show="host.ctVariantsOpen(group)" class="ctVariantPanel" aria-label="Class variants">
                         <template v-if="host.ctVariantsOpen(group)">
                             <small class="ctVariantSummary">{{ host.ctClassVariantCounts(group) }}</small>
+                            <button v-if="host.ctBaseVariantDecisions(group).length" type="button" class="ctReviewBlankVariants"
+                                :disabled="!!host.ctBaseVariantActionReason(group, host.ctBaseVariantDecisions(group), true)"
+                                @click.stop="host.ctChooseBaseVariants(group, true)">Remove base decisions ({{ host.ctBaseVariantDecisions(group).length }})</button>
                             <small v-if="host.ctGenericVariantsToSave(group).length" class="ctVariantSummary">Save to apply generic fallback for {{ host.ctGenericVariantsToSave(group).length }} blank class variants.</small>
                             <button v-if="host.ctBlankVariantsToReview(group).length" type="button" class="ctReviewBlankVariants" :disabled="host.ctBlankVariantReviewBlocked(group)"
                                 v-tooltip="'Confirm the blank Outdated class variants in this group can stay blank. Save applies the reviews.'"
