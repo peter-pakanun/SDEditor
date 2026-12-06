@@ -10,8 +10,8 @@
   const languages = new Set(['French','German','Japanese','Korean','Polish','Portuguese','Brazilian Portuguese',
     'Russian','Simplified Chinese','Spanish','Thai','Traditional Chinese','Turkish']);
 
-  function trustedSender(origin) {
-    return addOnOrigins.has(origin);
+  function trustedSender(origin, localOrigin) {
+    return addOnOrigins.has(origin) || (localOrigin === 'http://127.0.0.1:3333' && origin === 'http://127.0.0.1:4178');
   }
   function dictionaryEntries(entries) {
     if (!Array.isArray(entries)) throw Error('SDE returned an incomplete dictionary.');
@@ -204,7 +204,7 @@
       }
     }
     win.addEventListener('message',event => {
-      if (stopped || event.source !== opener || !trustedSender(event.origin) ||
+      if (stopped || event.source !== opener || !trustedSender(event.origin,win.location.origin) ||
           event.data?.nonce !== nonce || event.data.language !== language || (peer && peer !== event.origin)) return;
       if (event.data.type === prefix + 'disconnect' && peer) { stop(); return; }
       if (event.data.type !== prefix + 'hello') return;

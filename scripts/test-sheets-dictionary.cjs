@@ -44,7 +44,8 @@ function fixture(language = 'German') {
     setUser:value=>{user=value;}, pause:value=>{pauseDictionary=value;},lang:language};
 }
 test('restricts to verified senders and requires consent before releasing a dictionary',async()=>{
-  assert.equal(trustedSender('http://127.0.0.1:4178'),false);
+  assert.equal(trustedSender('http://127.0.0.1:4178','https://sdeditor.pages.dev'),false);
+  assert.equal(trustedSender('http://127.0.0.1:4178','http://127.0.0.1:3333'),true);
   const f = fixture();
   f.tell('hello',{origin:'https://other-script.googleusercontent.com'});
   f.tell('hello',{source:{}});
