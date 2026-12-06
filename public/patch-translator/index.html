@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Set up Patch translator, find item names, and get help with saving translations in Google Sheets.">
+  <meta name="theme-color" content="#205e50">
+  <link rel="stylesheet" href="./site.css">
+  <title>Patch translator · Support</title>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="./index.html">Patch translator</a>
+    <nav aria-label="About Patch translator">
+      <a href="./index.html" aria-current="page">Support</a>
+      <a href="./privacy.html">Privacy</a>
+      <a href="./terms.html">Terms</a>
+    </nav>
+  </header>
+  <main>
+    <header class="intro">
+      <h1>Patch translator support</h1>
+      <p>Look up localized item names, translate patch notes row by row, and save your work to a supported spreadsheet.</p>
+    </header>
+    <section aria-labelledby="get-started">
+      <h2 id="get-started">Get started</h2>
+      <ol>
+        <li>Open a supported patch-note spreadsheet you can edit. In <strong>Extensions</strong>, choose <strong>Patch translator</strong>, then <strong>Open sidebar</strong>.</li>
+        <li>Choose and save your translation language. Under <strong>Lookup sources</strong>, import item names from a ClientText Excel file or names JSON, then click <strong>Continue to translation</strong>. You can also import names from a recognized ClientText spreadsheet while it is open.</li>
+        <li>Select the row you want and click <strong>Load selected row</strong>. Click a highlighted term in the English text or press <kbd>Ctrl</kbd> + <kbd>Space</kbd> in the translation field to see suggestions. Choose the form that fits your sentence.</li>
+        <li>Click <strong>Save &amp; next</strong> to write to the original translation cell and move to the next eligible row. The add-on skips rows marked <strong>DO NOT TRANSLATE YET</strong>.</li>
+      </ol>
+    </section>
+    <section aria-labelledby="settings-and-saves">
+      <h2 id="settings-and-saves">Settings and saves</h2>
+      <dl>
+        <dt>The menu is missing</dt>
+        <dd>Reload the spreadsheet after installation. Check that you opened it with the Google account that installed the add-on. If your organization manages add-ons, check with your Google Workspace administrator.</dd>
+        <dt>The add-on chose the wrong column or color</dt>
+        <dd>Open the settings cog and choose <strong>This sheet</strong>. Check the English and translation columns, header row, game, and workflow colors against the open tab.</dd>
+        <dt>A save is unconfirmed</dt>
+        <dd>Use <strong>Retry save</strong> beside the draft and check the listed cell. If you closed the sidebar, reopen it in the same browser and Google account. Keep your draft until the save is confirmed.</dd>
+        <dt>SDE dictionary sync stopped</dt>
+        <dd>Check that the connected SDE account can read the selected language’s dictionary. To review or revoke a connection, open <a href="../sheets-dictionary/">Manage SDE access</a>. Local item names and termbase files are available independently.</dd>
+      </dl>
+    </section>
+    <section class="contact" aria-labelledby="contact">
+      <h2 id="contact">Contact support</h2>
+      <p>Email Peter Pakanun with your browser, translation language, tab and cell address, and the error message. Remove any confidential text from the details you send.</p>
+      <a href="mailto:lpeachl@gmail.com?subject=Patch%20translator%20support">lpeachl@gmail.com</a>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="How the Patch translator add-on handles spreadsheet data, local imports, drafts, and optional SDE dictionary sync.">
+  <meta name="theme-color" content="#205e50">
+  <link rel="stylesheet" href="./site.css">
+  <title>Patch translator · Privacy policy</title>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="./index.html">Patch translator</a>
+    <nav aria-label="About Patch translator">
+      <a href="./index.html">Support</a>
+      <a href="./privacy.html" aria-current="page">Privacy</a>
+      <a href="./terms.html">Terms</a>
+    </nav>
+  </header>
+  <main>
+    <header class="intro">
+      <h1>Privacy policy</h1>
+      <p>Peter Pakanun operates Patch translator. This policy covers the Sheets add-on and its optional SDE dictionary connection.</p>
+    </header>
+    <section aria-labelledby="spreadsheet">
+      <h2 id="spreadsheet">Spreadsheet access</h2>
+      <p>Google Apps Script reads the open spreadsheet to identify the active tab and cell, find the English and translation columns, and load eligible rows. When you save, Apps Script receives the translation and the captured row details. It checks the destination and current cell contents, then writes the translation and its workflow color to that spreadsheet. Google Sheets sharing settings govern who can see the saved translation.</p>
+      <p>Apps Script user properties retain your translation language, tab settings, and a randomly generated identifier. The sidebar uses that identifier to keep your imports and pending saves associated with your account.</p>
+      <p>Patch translator uses Google user data for the spreadsheet and import features described here. Its use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+    </section>
+    <section aria-labelledby="browser-data">
+      <h2 id="browser-data">Imports and drafts in your browser</h2>
+      <p>Local Excel and JSON files are parsed in your browser. Excel import downloads the parser from SheetJS’s CDN. The CDN receives the ordinary request for that script, and the workbook bytes stay in your browser. When you import names from an open ClientText spreadsheet, Apps Script reads the applicable name tables and returns the extracted entries to the sidebar.</p>
+      <p>When browser storage is available, the sidebar stores imported names and termbase entries, including translations and any imported variants or notes used for lookup. It also stores pending saves with their source text, destination, and draft translation so that you can recover an unconfirmed save. A confirmed save removes its pending record. You can retry or discard an unconfirmed save from the sidebar.</p>
+    </section>
+    <section aria-labelledby="dictionary">
+      <h2 id="dictionary">Optional SDE dictionary connection</h2>
+      <p>If you connect SDE, you sign in and authorize read-only dictionary access for the selected language. SDE records the grant, language, and authorized sidebar origin. The browser retains the grant and the last downloaded dictionary for future lookups. Refresh requests send the grant and, when available, the dictionary revision to SDE. They are limited to retrieving the dictionary for the authorized language.</p>
+      <p>Use <strong>Disconnect SDE</strong> in Lookup sources or <a href="../sheets-dictionary/">Manage SDE access</a> to revoke the grant. The sidebar clears its saved dictionary after confirming revocation. The <a href="../policy.html">SDEditor privacy policy</a> describes how SDE handles sign-in and shared dictionaries.</p>
+    </section>
+    <section aria-labelledby="controls">
+      <h2 id="controls">Managing your data</h2>
+      <ul>
+        <li>Check your pending saves before clearing the add-on’s browser site data. Clearing it removes browser-stored imports, dictionary data, and any unconfirmed drafts stored there.</li>
+        <li>Manage the add-on’s Google access in your <a href="https://myaccount.google.com/connections">Google Account connections</a>. Use the spreadsheet’s controls to manage saved cells.</li>
+        <li>For access, correction, or deletion requests concerning add-on settings and data, email <a href="mailto:lpeachl@gmail.com?subject=Patch%20translator%20privacy">lpeachl@gmail.com</a>.</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>
