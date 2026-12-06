@@ -16,12 +16,14 @@
     button:disabled { cursor: default; }
     #account { font-weight: 600; }
     .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 1.25rem 0; }
+    #grants { list-style: none; margin: 1rem 0; padding: 0; }
+    #grants li { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin: 0.75rem 0; }
   </style>
   <script defer src="./connection.js"></script>
 </head>
 <body>
   <main>
-    <h1>Connect your SDE dictionary</h1>
+    <h1 id="pageTitle">Connect your SDE dictionary</h1>
     <p id="status" role="status">Open this page with Connect to SDE in the Patch translator sidebar.</p>
     <p id="account"></p>
     <p id="permission" hidden></p>
@@ -31,6 +33,10 @@
       <button type="button" id="check" hidden>Check sign-in</button>
       <button type="button" id="disconnect" hidden>Disconnect</button>
     </div>
+    <section id="management" aria-label="Active dictionary permissions" hidden>
+      <ul id="grants"></ul>
+      <button type="button" id="refreshGrants">Refresh permissions</button>
+    </section>
   </main>
 </body>
 </html>
