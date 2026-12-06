@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https://sdeditor-api.poemaid.com wss://sdeditor-api.poemaid.com; base-uri 'none'; form-action 'none'">
+  <title>Connect your SDE dictionary</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+    body { max-width: 34rem; margin: 3rem auto; padding: 0 1.5rem; }
+    h1 { font-size: 1.5rem; margin-bottom: 0.5rem; }
+    p { margin: 0.6rem 0; }
+    button, a { font: inherit; }
+    button { cursor: pointer; padding: 0.45rem 0.85rem; }
+    button:disabled { cursor: default; }
+    #account { font-weight: 600; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 1.25rem 0; }
+  </style>
+  <script defer src="./connection.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Connect your SDE dictionary</h1>
+    <p id="status" role="status">Open this page with Connect to SDE in the Patch translator sidebar.</p>
+    <p id="account"></p>
+    <p id="permission" hidden></p>
+    <div class="actions">
+      <button type="button" id="allow" hidden>Connect dictionary</button>
+      <a id="signin" href="/" target="_blank" rel="noopener noreferrer" hidden>Open SDE to sign in</a>
+      <button type="button" id="check" hidden>Check sign-in</button>
+      <button type="button" id="disconnect" hidden>Disconnect</button>
+    </div>
+  </main>
+</body>
+</html>
