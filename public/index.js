@@ -693,6 +693,18 @@ function formatPageRange(total, page, pageSize) {
       const current = this.workspaceSourceFile?.(this.editorCurrentEditingDesc?.filepath) || this.editorCurrentEditingDesc;
       return window.WorkspaceState.upstreamEntryCountInfo(this.editorDroppedCandidate, current, this.lang, this.sdDroppedSource);
     },
+    editorDroppedReason() {
+      const reason = this.editorDroppedCandidate?.reason || 'Source changed';
+      if (reason !== 'Translation missing from new source') return reason;
+      // A carried recovery retains its original reason even after the ZIP restores the translation.
+      const baseline = (this.importBaseline?.source || this._workspaceSourceBaseline)
+        && this.workspaceSourceFile(this.editorCurrentEditingDesc?.filepath);
+      if (!baseline) return 'Preserved translation from an earlier version';
+      const issues = window.StatDescCodec.baselineTranslationIssues(baseline, this.lang);
+      if (issues.valid) return 'Current ZIP contains a complete translation';
+      if (issues.languageBlockPresent) return 'Translation incomplete in current ZIP';
+      return reason;
+    },
     editorDroppedSourceDiff() {
       const candidate = this.editorDroppedCandidate;
       if (!candidate || candidate.originSourceAvailable === false && !this.sdDroppedSource || this.sdDroppedSourceLoading

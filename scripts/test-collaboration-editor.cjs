@@ -1665,6 +1665,43 @@ test('Confirm unchanged can promote a Dropped copy beside complete current ZIP t
   assert.equal(window.WorkspaceState.droppedForFile(e.localDescs, desc.filepath, 'Thai'), null);
 });
 
+test('the recovery banner describes the current ZIP when an older missing translation is restored', () => {
+  const { editor, window } = harness(), W = window.WorkspaceState;
+  const original = description(1);
+  const missing = structuredClone(original);
+  delete missing.translations.Thai;
+  const workspace = W.initializeWorkspace({ descs: [], status: {} }, {
+    source: [original], sourceHash: 'original', game: 'poe1', language: 'Thai',
+  });
+  W.upgradeSource(workspace, { previousSource: [original], source: [missing],
+    previousSourceHash: 'original', sourceHash: 'gap', game: 'poe1' });
+  const preserved = W.droppedForFile(workspace, original.filepath, 'Thai');
+  assert.equal(preserved.reason, 'Translation missing from new source');
+
+  for (const [baseline, expected] of [
+    [missing, 'Translation missing from new source'],
+    [description(1, ['ฉบับใหม่', '']), 'Translation incomplete in current ZIP'],
+    [description(1, ['ฉบับใหม่', 'สอง']), 'Current ZIP contains a complete translation'],
+  ]) {
+    const successor = JSON.parse(JSON.stringify(workspace));
+    W.upgradeSource(successor, { previousSource: [missing], source: [baseline],
+      previousSourceHash: 'gap', sourceHash: 'current', game: 'poe1' });
+    editor.localDescs = successor;
+    editor._workspaceSourceBaseline = [baseline];
+    // Complete editable text can also come from a save beside an incomplete ZIP.
+    const desc = description(1);
+    editor.descs = [desc];
+    editor.editorCurrentEditingDesc = desc;
+    editor.editorDroppedCandidate = W.droppedForFile(successor, desc.filepath, 'Thai');
+    assert.equal(editor.editorDroppedCandidate.id, preserved.id);
+    assert.equal(editor.editorDroppedReason, expected);
+    assert.equal(editor.editorDroppedCandidate.reason, preserved.reason);
+  }
+
+  editor._workspaceSourceBaseline = undefined;
+  assert.equal(editor.editorDroppedReason, 'Preserved translation from an earlier version');
+});
+
 test('target-only Dropped review confirms against current source while a missing historical ZIP stays an actionable comparison error', async () => {
   const { editor: e, window, writes, desc, previous } = droppedReviewFixture();
   const candidate = window.WorkspaceState.droppedForFile(e.localDescs, desc.filepath, 'Thai');

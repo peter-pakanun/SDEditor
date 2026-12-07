@@ -1257,7 +1257,7 @@
           </div>
           <div v-if="editorDroppedCandidate" class="droppedTranslationPanel">
             <app-notice :tone="editorDroppedCountInfo ? 'info' : 'warning'" class="droppedTranslationBanner">
-              <span><strong>{{ droppedOwnershipLabel(editorDroppedCandidate) }}</strong> · {{ editorDroppedCountInfo ? 'Extra translation variants in the incoming ZIP' : (editorDroppedCandidate.reason || 'Source changed') }}</span>
+              <span><strong>{{ droppedOwnershipLabel(editorDroppedCandidate) }}</strong> · {{ editorDroppedCountInfo ? 'Extra translation variants in the incoming ZIP' : editorDroppedReason }}</span>
               <template #actions><button @click="useEditorDroppedCandidate" :disabled="!editorReady || editorSaving || editorCompareActive || !!entryAlignment">Use for editing</button>
               <button @click="toggleEditorEnglishDiff" :disabled="!editorReady">Toggle inline diff</button>
               <button @click="confirmTranslationUnchanged" :disabled="!editorDroppedCanPromote">{{ editorDroppedCountInfo ? 'Use preserved translation' : 'Confirm unchanged' }}</button>
