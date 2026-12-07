@@ -16,6 +16,8 @@ Origin is the managed release catalog. When a manager publishes an open assignme
 
 The team branch shares accepted Saved work. Local recovery stays in the browser that imported it, and managed recovery keeps its own assignment and resolution history. When an Origin assignment and a team version use separate rooms, members can detach or relink them from the graph. A release accepted with the team’s own room uses that room’s existing identity and history.
 
+Team branch rows show when the ZIP joined the team branch and when the last translation edit was accepted. Queued rows show when the ZIP was imported on this device. Opening a version or automatically carrying translations forward does not count as an edit. Times use your browser’s local time zone.
+
 If the shared source changes before a queued import syncs, the chooser can finish an empty queue entry automatically and retain its ZIP locally. When the queued ZIP and the current shared workspace have the same accepted source, Saved files can follow it into the shared workspace. Identical saves are recognized, and files with a competing shared revision stay available for review in the queued copy. Drafts and unresolved recovery stay local. **Keep queued versions on this device** stops the queued advances after confirmation. Retained versions can be reopened from the team branch or **Earlier workspace versions**.
 
 Selecting a ZIP that is already in the team graph offers to open its existing version. If an already-queued ZIP matches an earlier team version, the chooser marks the advance as blocked and offers to open the matching version. Use **Keep queued versions on this device** to clear the blocked advance, then open the row marked **Team head** to continue from the current shared source.

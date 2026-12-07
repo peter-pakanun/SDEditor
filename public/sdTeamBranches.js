@@ -544,6 +544,15 @@
           || this.sdTeamOriginals.find(original => original.zipHash === node?.zipHash)?.releaseName
           || 'ZIP ' + String(node?.zipHash || node?.baselineId || '').slice(0, 12);
       },
+      sdTeamNodeDates(node) {
+        const dates = [];
+        for (const [label, instant] of [['Imported', node.createdAt], ['Last edited', node.lastEditedAt]]) {
+          if (instant == null) continue;
+          const date = new Date(instant);
+          if (Number.isFinite(date.getTime())) dates.push({ label, instant: date.toISOString() });
+        }
+        return dates;
+      },
       sdTeamNodeActive(node) {
         return this.sourceIdentity === node.baselineId && (node.groupId || '') === (this.activeContentGroup?.id || '');
       },

@@ -141,6 +141,7 @@
 .sdTeamNode-origin .sdTeamNodeDot { border-radius: 3px; border-color: var(--ui-muted); }
 .sdTeamNodeInfo { min-width: 0; overflow-wrap: anywhere; }
 .sdTeamNodeInfo small, .sdTeamOriginals small, .sdTeamLink li small { display: block; margin-top: 4px; }
+.sdTeamNodeInfo .sdTeamNodeDates { display: flex; flex-wrap: wrap; gap: 3px 12px; color: var(--ui-muted); font-size: 12px; }
 .sdTeamEntryLinks { margin-top: 5px; font-size: 12px; color: var(--ui-muted); }
 .sdTeamEntryLinks summary { width: fit-content; cursor: pointer; }
 .sdTeamEntryLinks .versionActions { margin-top: 7px; }

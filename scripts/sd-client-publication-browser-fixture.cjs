@@ -352,7 +352,7 @@ async function run() {
         await translator.keyboard.press('Enter');
         await translator.waitForFunction(id => window.__sdFixtureApp.sourceIdentity === id && !window.__sdFixtureApp.sdTeamBusy, archive.baselineId);
         const team10 = await zipBytes([...incoming, file('team-ten', 'Ten', undefined)]);
-        const team10Archive = (await parseArchive(team10, { expectedGame: 'poe2' })).archive;
+        const { archive: team10Archive, files: team10Files } = await parseArchive(team10, { expectedGame: 'poe2' });
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
         await translator.locator('.sdTeamPanel input[type=file]').setInputFiles({ name: 'Team-v10.zip', mimeType: 'application/zip', buffer: team10 });
         const waitForTeam = async id => {
@@ -390,6 +390,14 @@ async function run() {
         assert.equal(teamState.branch.head.parentId, teamState.branch.history.find(node => node.baselineId === team10Archive.baselineId)?.id);
         assert.equal(api.locals.versions.branch('poe2').head_version_id, published.version.id, 'A translator advances their team while Origin stays on the published release');
         await translator.waitForFunction(() => !window.__sdFixtureApp.sdTeamCheckpoints.length);
+        const teamScope = { game: 'poe2', language: 'Thai' };
+        const earlierTeam = teamState.branch.history.find(node => node.baselineId === team10Archive.baselineId);
+        collaboration.mutate('fixture-thai', earlierTeam.roomId, { mutationId: randomUUID(), origin: 'save', files: [{
+            filepath: path('team-ten'), baseline: team10Files.find(item => item.filepath === path('team-ten')),
+            baseRevision: 0, translations: ['Saved in the earlier team version'],
+        }] });
+        const timestampedTeam = content.sdTeamBranches.get(teamScope, 'fixture-thai');
+        const earlierWithDates = timestampedTeam.history.find(node => node.id === earlierTeam.id);
         const duplicateWrites = [];
         const trackDuplicateWrites = request => {
             const pathname = new URL(request.url()).pathname;
@@ -399,6 +407,16 @@ async function run() {
         };
         translator.on('request', trackDuplicateWrites);
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
+        const teamRow = zipHash => translator.locator('.sdTeamNode-team').filter({ has: translator.locator('.versionHash[title="' + zipHash + '"]') });
+        const earlierDates = teamRow(team10Archive.zipHash).locator('.sdTeamNodeDates');
+        const edited = earlierDates.locator('span').filter({ hasText: 'Last edited' }).locator('time');
+        await edited.waitFor();
+        assert.equal(await edited.getAttribute('datetime'), earlierWithDates.lastEditedAt);
+        assert.equal(await edited.innerText(), await translator.evaluate(instant => new Date(instant).toLocaleString(), earlierWithDates.lastEditedAt));
+        assert.equal(await earlierDates.locator('span').filter({ hasText: 'Imported' }).locator('time').getAttribute('datetime'), earlierWithDates.createdAt);
+        const headDates = teamRow(team11Archive.zipHash).locator('.sdTeamNodeDates');
+        assert.equal(await headDates.locator('time').getAttribute('datetime'), timestampedTeam.head.createdAt);
+        assert.equal(await headDates.getByText('Last edited').count(), 0, 'Automatically carried translations do not count as an edit');
         const selectEarlierZip = () => translator.locator('.sdTeamPanel input[type=file]').setInputFiles({
             name: 'Same-original-renamed.zip', mimeType: 'application/zip', buffer: team10,
         });
@@ -420,6 +438,7 @@ async function run() {
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
         await queueWorkspace({ rawZip: team10, archive: team10Archive, parentBaselineId: team11Archive.baselineId });
         await translator.getByText('On this device · team sync blocked', { exact: true }).waitFor();
+        await translator.locator('.sdTeamNode-pending .sdTeamNodeDates').getByText('Imported').waitFor();
         const openExisting = translator.getByRole('button', { name: /^Open existing / });
         await openExisting.click();
         await translator.waitForFunction(id => window.__sdFixtureApp.sourceIdentity === id && !window.__sdFixtureApp.sdTeamBusy, team10Archive.baselineId);

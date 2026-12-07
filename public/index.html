@@ -387,6 +387,7 @@
             <div class="sdTeamNodeInfo">
               <div class="versionNameLine"><strong>{{ sdTeamNodeName(node) }}</strong><span v-if="node.type === 'pending'" class="versionBadge">{{ sdTeamDuplicateVersion?.baselineId === node.baselineId ? 'On this device · team sync blocked' : 'On this device · awaiting team sync' }}</span><span v-else-if="node.id === sdTeamBranch?.head?.id" class="versionBadge">Team head</span></div>
               <small class="versionHash" :title="node.zipHash">{{ node.zipHash?.slice(0, 16) }}<template v-if="sdTeamNodeParent(node)"> · From {{ sdTeamNodeParent(node) }}</template><template v-if="sdTeamNodeActive(node)"> · Open here</template></small>
+              <small v-if="node.type !== 'origin' && (node.createdAt || node.lastEditedAt)" class="sdTeamNodeDates"><span v-for="date in sdTeamNodeDates(node)" :key="date.label">{{ date.label }} <time :datetime="date.instant">{{ managedFormatDate(date.instant) }}</time></span></small>
               <details v-if="sdTeamEntryLink(node)?.linked || sdTeamEntryLink(node)?.choices?.length" class="sdTeamEntryLinks">
                 <summary>{{ sdTeamEntryLink(node).linked ? 'Origin link · ' + sdTeamEntryLink(node).linked.name : sdTeamEntryLink(node).requiresChoice ? 'Choose an Origin workspace' : 'Origin link is detached' }}</summary>
                 <div class="versionActions">
