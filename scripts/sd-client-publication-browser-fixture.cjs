@@ -390,13 +390,32 @@ async function run() {
         assert.equal(teamState.branch.head.parentId, teamState.branch.history.find(node => node.baselineId === team10Archive.baselineId)?.id);
         assert.equal(api.locals.versions.branch('poe2').head_version_id, published.version.id, 'A translator advances their team while Origin stays on the published release');
         await translator.waitForFunction(() => !window.__sdFixtureApp.sdTeamCheckpoints.length);
+        const duplicateWrites = [];
+        const trackDuplicateWrites = request => {
+            const pathname = new URL(request.url()).pathname;
+            if (request.method() !== 'GET' && /^\/v1\/(sd-originals|sd-team-branch)\//.test(pathname)) {
+                duplicateWrites.push(request.method() + ' ' + pathname);
+            }
+        };
+        translator.on('request', trackDuplicateWrites);
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
-        await translator.locator('.sdTeamPanel input[type=file]').setInputFiles({ name: 'Same-original-renamed.zip', mimeType: 'application/zip', buffer: team10 });
+        const selectEarlierZip = () => translator.locator('.sdTeamPanel input[type=file]').setInputFiles({
+            name: 'Same-original-renamed.zip', mimeType: 'application/zip', buffer: team10,
+        });
+        await selectEarlierZip();
         const duplicateDialog = translator.getByRole('alertdialog', { name: 'ZIP already in team versions' });
         await duplicateDialog.waitFor();
         assert.ok((await duplicateDialog.innerText()).includes(team10Archive.zipHash.slice(0, 16)));
+        assert.deepEqual(duplicateWrites, [], 'The duplicate prompt appears before any claim, upload, or advance');
+        await duplicateDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await translator.waitForFunction(() => !window.__sdFixtureApp.sdTeamBusy);
+        assert.equal(await translator.evaluate(() => window.__sdFixtureApp.sourceIdentity), team11Archive.baselineId);
+        await selectEarlierZip();
         await duplicateDialog.getByRole('button', { name: 'Open existing version', exact: true }).click();
         await translator.waitForFunction(id => window.__sdFixtureApp.sourceIdentity === id && !window.__sdFixtureApp.sdTeamBusy, team10Archive.baselineId);
+        translator.off('request', trackDuplicateWrites);
+        assert.deepEqual(duplicateWrites, [], 'Cancelling and opening the old version leave the upload and advance endpoints untouched');
+        assert.equal(content.sdTeamBranches.get({ game: 'poe2', language: 'Thai' }, 'fixture-thai').head.baselineId, team11Archive.baselineId);
         assert.equal(await translator.evaluate(async () => (await OfflineStore.listSDTeamBranchCheckpoints(window.__sdFixtureApp.sdTeamScope)).length), 0);
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
         await queueWorkspace({ rawZip: team10, archive: team10Archive, parentBaselineId: team11Archive.baselineId });
