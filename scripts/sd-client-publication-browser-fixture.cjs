@@ -219,24 +219,25 @@ async function run() {
                 });
                 throw new Error(error.message + '\n' + JSON.stringify(state) + '\n' + translatorErrors.join('\n'));
             });
-        const queueWorkspace = ({ rawZip, archive, filepath, translation }) => translator.evaluate(async options => {
+        const queueWorkspace = ({ rawZip, archive, filepath, translation, parentBaselineId }) => translator.evaluate(async options => {
             const vm = window.__sdFixtureApp, scope = vm.sdTeamScope;
             const zip = new File([new Uint8Array(options.rawZip)], 'Queued.zip', { type: 'application/zip' });
             const parsed = await SDClientPublication.parse(zip, { game: scope.game, language: scope.language, JSZip });
             const prepared = await SDClientPublication.prepare(parsed, [], { game: scope.game, language: scope.language, canonicalArchive: options.archive });
             const source = [...prepared.files.values()], sourceHash = options.archive.baselineId;
             const local = { accountId: scope.accountId, game: scope.game, branchId: scope.branchId, sourceHash };
-            const workspace = { sourceHash, workspaceOrigin: 'local', importArchive: prepared.archive, descs: [], status: {} };
+            const workspace = (options.parentBaselineId && await OfflineStore.getVersionWorkspace(local, scope.language))
+                || { sourceHash, workspaceOrigin: 'local', importArchive: prepared.archive, descs: [], status: {} };
             WorkspaceState.initializeWorkspace(workspace, { ...local, source, language: scope.language });
             if (options.translation) WorkspaceState.stageTranslation(workspace, { filepath: options.filepath, translations: [options.translation] },
                 scope.language, { source });
             await OfflineStore.saveSourceWorkspaceWithRevisions(source, workspace, [], local,
                 { archive: prepared.archive, source, rawSource: parsed.rawSource },
-                { ...scope, id: crypto.randomUUID(), parentBaselineId: 'older-starting-source', baselineId: sourceHash, archive: prepared.archive,
+                { ...scope, id: crypto.randomUUID(), parentBaselineId: options.parentBaselineId || 'older-starting-source', baselineId: sourceHash, archive: prepared.archive,
                     zipHash: prepared.archive.zipHash, zipSize: prepared.archive.zipSize, originalZip: zip, name: 'Queued fixture copy', createdAt: Date.now() });
             await vm.managedLoadLocal();
             await vm.sdTeamDrain();
-        }, { rawZip: [...rawZip], archive, filepath, translation });
+        }, { rawZip: [...rawZip], archive, filepath, translation, parentBaselineId });
         const queuedOnly = process.argv.includes('--queued-team');
         const queuedPath = path(queuedOnly ? 'recall' : 'carry');
         const queuedTarget = queuedOnly ? 'Saved from the queued browser' : 'Accepted authored carry';
@@ -253,6 +254,7 @@ async function run() {
         await translator.evaluate(() => {
             const vm = window.__sdFixtureApp, load = vm.managedLoadLocal;
             vm.managedLoadLocal = async function () {
+                vm.managedLoadLocal = load;
                 if (vm.sdTeamKeepingLocal) await new Promise(resolve => { window.__finishKeepingQueued = resolve; });
                 return load();
             };
@@ -387,6 +389,27 @@ async function run() {
         assert.equal(teamState.branch.head?.baselineId, team11Archive.baselineId, teamState.error);
         assert.equal(teamState.branch.head.parentId, teamState.branch.history.find(node => node.baselineId === team10Archive.baselineId)?.id);
         assert.equal(api.locals.versions.branch('poe2').head_version_id, published.version.id, 'A translator advances their team while Origin stays on the published release');
+        await translator.waitForFunction(() => !window.__sdFixtureApp.sdTeamCheckpoints.length);
+        await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
+        await translator.locator('.sdTeamPanel input[type=file]').setInputFiles({ name: 'Same-original-renamed.zip', mimeType: 'application/zip', buffer: team10 });
+        const duplicateDialog = translator.getByRole('alertdialog', { name: 'ZIP already in team versions' });
+        await duplicateDialog.waitFor();
+        assert.ok((await duplicateDialog.innerText()).includes(team10Archive.zipHash.slice(0, 16)));
+        await duplicateDialog.getByRole('button', { name: 'Open existing version', exact: true }).click();
+        await translator.waitForFunction(id => window.__sdFixtureApp.sourceIdentity === id && !window.__sdFixtureApp.sdTeamBusy, team10Archive.baselineId);
+        assert.equal(await translator.evaluate(async () => (await OfflineStore.listSDTeamBranchCheckpoints(window.__sdFixtureApp.sdTeamScope)).length), 0);
+        await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
+        await queueWorkspace({ rawZip: team10, archive: team10Archive, parentBaselineId: team11Archive.baselineId });
+        await translator.getByText('On this device · team sync blocked', { exact: true }).waitFor();
+        const openExisting = translator.getByRole('button', { name: /^Open existing / });
+        await openExisting.click();
+        await translator.waitForFunction(id => window.__sdFixtureApp.sourceIdentity === id && !window.__sdFixtureApp.sdTeamBusy, team10Archive.baselineId);
+        await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
+        await keepQueued.click();
+        await keepDialog.getByRole('button', { name: 'Keep on this device', exact: true }).click();
+        await keepQueued.waitFor({ state: 'hidden' });
+        assert.equal(await translator.evaluate(async () => (await OfflineStore.listSDTeamBranchCheckpoints(window.__sdFixtureApp.sdTeamScope)).length), 0);
+        assert.equal(content.sdTeamBranches.get({ game: 'poe2', language: 'Thai' }, 'fixture-thai').head.baselineId, team11Archive.baselineId);
 
         await content.collect(published.id, 'Thai', 'fixture-admin', { idempotencyKey: randomUUID(), endWindow: true });
         const writesBeforeMatch = originalWrites.length;

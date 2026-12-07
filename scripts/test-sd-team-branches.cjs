@@ -66,6 +66,39 @@ test('a teammate advancing the same source still synchronizes the retained local
   } finally { globalThis.OfflineStore = oldStore; }
 });
 
+test('queued duplicates of an earlier team version stop without syncing that room or acknowledging the queue', async () => {
+  const checkpoint = { id: 'duplicate-v7', baselineId: archive.baselineId, parentBaselineId: 'baseline-v8', archive };
+  const earlier = { id: 'team-v7', baselineId: archive.baselineId, roomId: 'room-v7', archive };
+  const state = { revision: 4, head: { id: 'team-v8', baselineId: 'baseline-v8' }, history: [earlier] };
+  const oldStore = globalThis.OfflineStore;
+  const calls = [];
+  globalThis.OfflineStore = { listSDTeamBranchCheckpoints: async () => [checkpoint] };
+  try {
+    const client = { request: async (path, options) => {
+      calls.push(path);
+      if (path !== '/v1/sd-team-branch/advance') return state;
+      assert.equal(options.body, checkpoint.advanceBody);
+      throw Object.assign(new Error('Open it from the branch history.'), { code: 'SD_TEAM_VERSION_EXISTS', status: 409 });
+    } };
+    const vm = { sdTeamBranchVisible: true, _cloud: client, sdTeamPolicy: {}, sdTeamRequestContext: () => ({ scope, client, current: () => true }) };
+    await SDTeams.mixin.methods.sdTeamDrain.call(vm);
+    assert.deepEqual(calls, [SDTeams.branchPath(scope)]);
+    assert.deepEqual(vm.sdTeamCheckpoints, [checkpoint]);
+    assert.equal(vm.sdTeamDuplicateVersion, earlier);
+    assert.equal(vm.sdTeamSyncConflict, true);
+    assert.match(vm.sdTeamSyncError, /Keep queued versions on this device/);
+
+    calls.length = 0;
+    checkpoint.advanceBody = { idempotencyKey: checkpoint.id, expectedHeadId: state.head.id, baselineId: checkpoint.baselineId };
+    await SDTeams.mixin.methods.sdTeamDrain.call(vm);
+    assert.deepEqual(calls, [SDTeams.branchPath(scope), '/v1/sd-team-branch/advance']);
+    assert.deepEqual(vm.sdTeamCheckpoints, [checkpoint]);
+    assert.equal(vm.sdTeamDuplicateVersion, earlier);
+    assert.equal(vm.sdTeamSyncConflict, true);
+    assert.match(vm.sdTeamSyncError, /Keep queued versions on this device/);
+  } finally { globalThis.OfflineStore = oldStore; }
+});
+
 test('the queue reconciles an exact Origin and clears an obsolete empty import without advancing', async () => {
   const methods = SDTeams.mixin.methods, obsolete = { ...archive, baselineId: 'obsolete', zipHash: 'b'.repeat(64) };
   const checkpoints = [
@@ -137,6 +170,7 @@ test('online import hydrates the predecessor before capturing its exact sequence
   const order = [], client = { request: async () => { order.push('read-branch'); return { head: source }; } };
   const vm = { sdTeamBranchVisible: true, sdTeamBusy: false, sdTeamScopeKey: 'scope-key', sourceLoaded: true,
     sourceIdentity: source.baselineId, sdTeamWorkingNode: source, sdTeamCheckpoints: [], sdTeamBranch: { head: source },
+    readImportZipIdentity: async () => null,
     sdTeamNodeActive: () => true, sdTeamRequestContext: () => ({ scope, client, current: () => true }),
     async initializeCollaboration() {
       order.push('initialize');

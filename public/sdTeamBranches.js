@@ -13,6 +13,7 @@
   const pendingError = delay => Object.assign(new Error('The team’s original ZIP is being uploaded. The advance will retry automatically.'), { retryAfterMs: delay || 1200 });
   const transient = error => error?.retryAfterMs || !error?.status || error.status === 408 || error.status === 429 || error.status >= 500;
   const queuedReview = message => Object.assign(new Error(message), { status: 409 });
+  const duplicateAdvance = () => queuedReview('This ZIP already has an earlier team version. Choose “Keep queued versions on this device” to stop the blocked advance.');
 
   function branchFields(scope) {
     const { game, branchId, language, logicalKey } = scope;
@@ -23,6 +24,11 @@
   function originalsPath(scope) { return '/v1/sd-originals/' + encodeURIComponent(scope.game); }
   function originalPath(scope, zipHash) { return originalsPath(scope) + '/' + encodeURIComponent(zipHash); }
   const predecessor = branch => branch?.head || branch?.origin || null;
+
+  function historicalVersion(branch, baselineId) {
+    if (branch.head?.baselineId === baselineId) return null;
+    return branch.history?.find(node => node.baselineId === baselineId) || null;
+  }
 
   function matchesOriginal(original, archive) {
     return !!original?.archive && (original.zipHash || original.archive.zipHash) === archive.zipHash
@@ -63,7 +69,7 @@
     data: () => ({ sdTeamBranch: null, sdTeamPolicy: null, sdTeamCheckpoints: [], sdTeamOriginals: [], sdTeamOriginalsCursor: null,
       sdTeamOriginalsLoaded: false, sdTeamOriginalsBusy: false, sdTeamBusy: false, sdTeamActionError: '', sdTeamSyncError: '',
       sdTeamCatalogError: '', sdTeamOriginalsError: '', sdTeamReconcileResult: null, sdTeamReconcileError: '',
-      sdTeamSyncConflict: false, sdTeamKeepingLocal: false, sdTeamReconcileBusy: false, sdTeamRestoreSource: null }),
+      sdTeamSyncConflict: false, sdTeamDuplicateVersion: null, sdTeamKeepingLocal: false, sdTeamReconcileBusy: false, sdTeamRestoreSource: null }),
     computed: {
       sdTeamScope() {
         const accountId = this.cloudUser?.id, language = this.cloudCanAccessAllLanguages ? this.lang : this.cloudUser?.language;
@@ -113,6 +119,7 @@
         this.sdTeamActionError = '';
         this.sdTeamSyncError = '';
         this.sdTeamSyncConflict = false;
+        this.sdTeamDuplicateVersion = null;
         this.sdTeamKeepingLocal = false;
         this.sdTeamCatalogError = '';
         this.sdTeamOriginalsError = '';
@@ -284,11 +291,17 @@
         this._sdTeamDrain = request;
         clearTimeout(this._sdTeamRetry);
         let completed = false;
+        let duplicate = null;
         try {
           const checkpoints = await root.OfflineStore.listSDTeamBranchCheckpoints(scope);
           if (!current()) return;
           this.sdTeamCheckpoints = checkpoints;
-          if (!checkpoints.length) { this.sdTeamSyncError = ''; this.sdTeamSyncConflict = false; return; }
+          if (!checkpoints.length) {
+            this.sdTeamSyncError = '';
+            this.sdTeamSyncConflict = false;
+            this.sdTeamDuplicateVersion = null;
+            return;
+          }
           let state = await client.request(branchPath(scope), { signal });
           for (const checkpoint of checkpoints) {
             if (!current()) return;
@@ -302,6 +315,8 @@
                 mergedIntoOrigin = true;
               } else {
                 if (!body && state.head?.baselineId !== checkpoint.baselineId) {
+                  duplicate = historicalVersion(state, checkpoint.baselineId);
+                  if (duplicate) throw duplicateAdvance();
                   // Check the predecessor before uploading the ZIP.
                   advanceBody(scope, checkpoint, '', state);
                   if (!await this.sdTeamEnsureOriginal(checkpoint.archive, request) || !current()) return;
@@ -321,10 +336,17 @@
                 if (body) state = await client.request('/v1/sd-team-branch/advance', { method: 'POST', body, signal });
               }
             } catch (error) {
-              if (!current() || error.code !== 'SD_TEAM_HEAD_CHANGED') throw error;
+              if (!current() || !['SD_TEAM_HEAD_CHANGED', 'SD_TEAM_VERSION_EXISTS'].includes(error.code)) throw error;
+              // Replay a prepared command as-is before classifying its rejection.
+              if (error.code === 'SD_TEAM_VERSION_EXISTS') {
+                duplicate = historicalVersion(state, checkpoint.baselineId);
+                if (duplicate) throw duplicateAdvance();
+              }
               state = await client.request(branchPath(scope), { signal });
               if (!current()) return;
               this.sdTeamBranch = state;
+              duplicate = historicalVersion(state, checkpoint.baselineId);
+              if (duplicate || error.code === 'SD_TEAM_VERSION_EXISTS') throw duplicateAdvance();
               const target = predecessor(state);
               if (!target || checkpoint.adoptExisting) throw error;
               if (matchesOriginal(target, checkpoint.archive)) {
@@ -363,11 +385,13 @@
           }
           this.sdTeamSyncError = '';
           this.sdTeamSyncConflict = false;
+          this.sdTeamDuplicateVersion = null;
           completed = true;
         } catch (error) {
           if (!current()) return;
           if (!error?.retryAfterMs) this.sdTeamSyncError = error.message || String(error);
           this.sdTeamSyncConflict = error.status === 409 && !transient(error);
+          this.sdTeamDuplicateVersion = duplicate;
           if (transient(error)) this._sdTeamRetry = setTimeout(() => this.sdTeamDrain(), Math.max(1000, error.retryAfterMs || 10000));
         } finally {
           finish();
@@ -384,7 +408,7 @@
         this._sdTeamKeepLocalRequest = request;
         this.sdTeamBusy = true;
         try {
-          if (!await this.appConfirm('Keep the queued versions on this device and stop their team advances? You can reopen their Saved work and original ZIPs under Earlier workspace versions.',
+          if (!await this.appConfirm('Keep the queued versions on this device and stop their team advances? You can reopen them from the team branch or Earlier workspace versions.',
             { title: 'Keep versions on this device?', confirmLabel: 'Keep on this device' }) || !current()) return;
           this.sdTeamKeepingLocal = true;
           await this._sdTeamDrain?.done;
@@ -396,6 +420,7 @@
           this.sdTeamCheckpoints = this.sdTeamCheckpoints.filter(checkpoint => !checkpoints.some(kept => kept.id === checkpoint.id));
           this.sdTeamSyncError = '';
           this.sdTeamSyncConflict = false;
+          this.sdTeamDuplicateVersion = null;
           await this.managedLoadLocal();
         } catch (error) { if (current()) this.sdTeamActionError = error.message || String(error); }
         finally {
@@ -638,7 +663,7 @@
         if (file && pending?.key === this.sdTeamScopeKey) return this.sdTeamUseLocalVersion(pending.version, file);
       },
       async sdTeamImportNext(file, original) {
-        if (!this.sdTeamBranchVisible || this.sdTeamBusy) return;
+        if (!this.sdTeamBranchVisible || this.sdTeamBusy || (!file && !original)) return;
         const request = this.sdTeamRequestContext();
         const { current, client, scope, signal } = request;
         const node = this.sdTeamWorkingNode;
@@ -647,6 +672,20 @@
           if (original) {
             original = await this.sdTeamGetOriginal(original, request);
             if (!original || !current()) return;
+          }
+          const zipHash = original?.archive?.zipHash || (await this.readImportZipIdentity(file))?.zipHash;
+          if (!current()) return;
+          const branchVersions = [this.sdTeamBranch?.head, ...(this.sdTeamBranch?.history || []), ...this.sdTeamCheckpoints];
+          const existing = zipHash && branchVersions.find(version => version?.zipHash === zipHash);
+          if (existing) {
+            this.sdTeamActionError = '';
+            if (await this.appConfirm(`${this.sdTeamNodeName(existing)} (${zipHash.slice(0, 16)}) already uses this ZIP. Open that version?`,
+              { title: 'ZIP already in team versions', confirmLabel: 'Open existing version' }) && current()) {
+              await this.sdTeamOpenNode(existing);
+            }
+            return;
+          }
+          if (original) {
             const blob = await this.sdTeamGetOriginalZip(original, request);
             if (!blob || !current()) return;
             file = new root.File([blob], original.filename || 'StatDescriptions.zip', { type: 'application/zip' });

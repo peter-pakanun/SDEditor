@@ -385,7 +385,7 @@
           <li v-for="node in lane.nodes" :key="node.id" :class="['sdTeamNode-' + node.type, {active:sdTeamNodeActive(node)}]">
             <span class="sdTeamNodeDot" aria-hidden="true"></span>
             <div class="sdTeamNodeInfo">
-              <div class="versionNameLine"><strong>{{ sdTeamNodeName(node) }}</strong><span v-if="node.type === 'pending'" class="versionBadge">On this device · awaiting team sync</span><span v-else-if="node.id === sdTeamBranch?.head?.id" class="versionBadge">Team head</span></div>
+              <div class="versionNameLine"><strong>{{ sdTeamNodeName(node) }}</strong><span v-if="node.type === 'pending'" class="versionBadge">{{ sdTeamDuplicateVersion?.baselineId === node.baselineId ? 'On this device · team sync blocked' : 'On this device · awaiting team sync' }}</span><span v-else-if="node.id === sdTeamBranch?.head?.id" class="versionBadge">Team head</span></div>
               <small class="versionHash" :title="node.zipHash">{{ node.zipHash?.slice(0, 16) }}<template v-if="sdTeamNodeParent(node)"> · From {{ sdTeamNodeParent(node) }}</template><template v-if="sdTeamNodeActive(node)"> · Open here</template></small>
               <details v-if="sdTeamEntryLink(node)?.linked || sdTeamEntryLink(node)?.choices?.length" class="sdTeamEntryLinks">
                 <summary>{{ sdTeamEntryLink(node).linked ? 'Origin link · ' + sdTeamEntryLink(node).linked.name : sdTeamEntryLink(node).requiresChoice ? 'Choose an Origin workspace' : 'Origin link is detached' }}</summary>
@@ -405,6 +405,7 @@
         <p v-else class="versionMuted">Import a StatDescriptions ZIP to start this team’s source history.</p>
         <div v-if="sdTeamSyncConflict || sdTeamKeepingLocal" class="versionActions sdTeamLink">
           <button type="button" @click="sdTeamKeepLocal" :disabled="sdTeamBusy">Keep queued versions on this device</button>
+          <button v-if="sdTeamDuplicateVersion" type="button" @click="sdTeamOpenVersion(sdTeamDuplicateVersion)" :disabled="sdTeamBusy || managedVersionBusy">Open existing {{ sdTeamNodeName(sdTeamDuplicateVersion) }}</button>
           <button v-if="sdTeamSharedNode" type="button" @click="sdTeamOpenVersion(sdTeamSharedNode)" :disabled="sdTeamBusy">{{ sdTeamBranch.head ? 'Open team head' : 'Open shared Origin' }}</button>
           <span v-if="sdTeamKeepingLocal" class="sdTeamLocalProgress" role="status"><span class="browserWorkSpinner" aria-hidden="true"></span>Keeping queued versions on this device…</span>
         </div>
