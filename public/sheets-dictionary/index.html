@@ -15,9 +15,15 @@
     button { cursor: pointer; padding: 0.45rem 0.85rem; }
     button:disabled { cursor: default; }
     #account { font-weight: 600; }
+    #status { overflow-wrap: anywhere; }
     .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 1.25rem 0; }
     #grants { list-style: none; margin: 1rem 0; padding: 0; }
     #grants li { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin: 0.75rem 0; }
+    #installationForm label { display: grid; gap: 0.25rem; margin: 0.75rem 0; }
+    #installationForm input { font: inherit; padding: 0.35rem; }
+    #installationOrigin, #installations { overflow-wrap: anywhere; }
+    #installations { list-style: none; padding: 0; }
+    #installations li { border-top: 1px solid GrayText; margin: 0.75rem 0; padding-top: 0.75rem; }
   </style>
   <script defer src="./connection.js"></script>
 </head>
@@ -33,9 +39,24 @@
       <button type="button" id="check" hidden>Check sign-in</button>
       <button type="button" id="disconnect" hidden>Disconnect</button>
     </div>
+    <form id="installationForm" hidden>
+      <p id="installationOrigin"></p>
+      <p>The workbook details are optional and will be shared with your SDE administrator.</p>
+      <label>Workbook name <input id="sheetTitle" maxlength="250"></label>
+      <label>Google Sheets link <input id="sheetLink" type="url" maxlength="300"></label>
+      <div class="actions">
+        <button type="submit" id="requestInstallation">Request admin approval</button>
+        <button type="button" id="checkInstallation">Check approval</button>
+      </div>
+    </form>
     <section id="management" aria-label="Active dictionary permissions" hidden>
       <ul id="grants"></ul>
       <button type="button" id="refreshGrants">Refresh permissions</button>
+    </section>
+    <section id="installationManagement" aria-labelledby="installationsTitle" hidden>
+      <h2 id="installationsTitle">Sheets installations</h2>
+      <p>Workbook details come from the requester. Approve only Apps Script projects you trust.</p>
+      <ul id="installations"></ul>
     </section>
   </main>
 </body>

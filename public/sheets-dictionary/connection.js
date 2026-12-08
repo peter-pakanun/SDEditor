@@ -3,10 +3,26 @@
   'use strict';
   const API = 'https://sdeditor-api.poemaid.com';
   const prefix = 'sde-sheets:';
+  const installationPath = '/integrations/sheets-dictionary/installation';
   const grantsPath = '/v1/integrations/sheets-dictionary/grants';
+  const requestsPath = '/v1/integrations/sheets-dictionary/installations';
+  const administrationPath = '/v1/admin/sheets-dictionary/installations';
   const persistentCapability = 'persistent-dictionary-v1';
   const grantIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
   const grantTokenPattern = /^sde_dict_[A-Za-z0-9_-]{43}$/;
+  const sheetsSandboxOrigin = /^https:\/\/[a-z0-9][a-z0-9-]{0,55}-script\.googleusercontent\.com$/;
+  const sheetIdPattern = /^[A-Za-z0-9_-]{1,200}$/;
+  const sheetUrl = id => 'https://docs.google.com/spreadsheets/d/' + id + '/edit';
+  function sheetIdFromLink(value) {
+    if (!value) return '';
+    let link;
+    try { link = new URL(value); } catch { throw Error('Enter a Google Sheets workbook link.'); }
+    const id = /^\/spreadsheets\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{1,200})(?:\/|$)/.exec(link.pathname)?.[1];
+    if (link.origin !== 'https://docs.google.com' || link.username || link.password || !id) {
+      throw Error('Enter a Google Sheets workbook link.');
+    }
+    return id;
+  }
   const addOnOrigins = new Set([
     'https://n-jrjzcxbj6guwliulwj5ff2x4dcm4hdoftyk26gy-0lu-script.googleusercontent.com',
     'https://n-j63kz7krgrmsn3k22pxwg5y4q7iqetw5mquwjoy-0lu-script.googleusercontent.com'
@@ -65,6 +81,7 @@
     if (!response.ok) {
       const message = response.status === 401 ? 'Your SDE session expired. Sign in again.' :
         response.status === 403 ? 'Your SDE account cannot access this dictionary.' :
+        response.status === 409 ? 'This installation changed. Refresh permissions and try again.' :
           'Could not reach SDE. Try again.';
       throw Object.assign(Error(message),{status:response.status});
     }
@@ -74,6 +91,7 @@
   function startManagement(win, doc, lookupSignIn, apiRequest) {
     const el = id => doc.getElementById(id);
     const list = el('grants');
+    const installations = el('installations');
     const refreshButton = el('refreshGrants');
     let generation = 0;
 
@@ -94,24 +112,72 @@
         list.append(row);
       }
     }
+    function renderInstallations(entries, userId) {
+      for (const entry of entries) {
+        if (!sheetsSandboxOrigin.test(entry?.origin || '') || !grantIdPattern.test(entry.id) ||
+            !['pending','approved','denied'].includes(entry.status)) continue;
+        const row = doc.createElement('li');
+        const heading = doc.createElement('strong');
+        heading.textContent = entry.sheetTitle || 'Workbook name unavailable';
+        const details = doc.createElement('p');
+        details.textContent = entry.origin + ' · ' + entry.status + ' · Requested by ' + entry.requester;
+        row.append(heading, details);
+        if (sheetIdPattern.test(entry.sheetId || '')) {
+          const link = doc.createElement('a');
+          link.href = sheetUrl(entry.sheetId);
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = 'Open Google Sheet';
+          row.append(link);
+        }
+        const actions = doc.createElement('div');
+        actions.className = 'actions';
+        const approve = entry.status !== 'approved' ? 'Approve' : '';
+        const deny = entry.status === 'pending' ? 'Deny' : entry.status === 'approved' ? 'Revoke installation' : '';
+        for (const [label, decision] of [[approve,'approved'],[deny,'denied']]) {
+          if (!label) continue;
+          const button = doc.createElement('button');
+          button.type = 'button';
+          button.textContent = label;
+          button.addEventListener('click', () => void refresh({installation:{id:entry.id,origin:entry.origin,
+            expectedStatus:entry.status,status:decision},userId}));
+          actions.append(button);
+        }
+        row.append(actions);
+        installations.append(row);
+      }
+      if (!installations.childElementCount) {
+        const empty = doc.createElement('li');
+        empty.textContent = 'No installation requests.';
+        installations.append(empty);
+      }
+    }
 
-    async function refresh(revocation) {
+    async function refresh(action) {
       const attempt = ++generation;
       list.replaceChildren();
+      installations.replaceChildren();
+      el('installationManagement').hidden = true;
       el('account').textContent = '';
       el('signin').hidden = true;
       refreshButton.disabled = true;
       const status = el('status');
-      status.textContent = revocation ? 'Revoking dictionary permission…' : 'Loading dictionary permissions…';
+      status.textContent = action ? 'Updating permissions…' : 'Loading dictionary permissions…';
       try {
         const auth = await lookupSignIn();
         if (attempt !== generation) return;
         if (!auth) { status.textContent = 'Sign in to SDE to manage dictionary permissions.'; el('signin').hidden = false; return; }
-        if (revocation && auth.id !== revocation.userId) throw Error('Your SDE account changed. Open its permissions to try again.');
-        if (revocation) await apiRequest(grantsPath + '/' + revocation.id, auth, 'DELETE');
+        if (action && auth.id !== action.userId) throw Error('Your SDE account changed. Open its permissions to try again.');
+        if (action?.installation) await apiRequest(administrationPath, auth, 'PUT', action.installation);
+        else if (action) await apiRequest(grantsPath + '/' + action.id, auth, 'DELETE');
         const [profile, result] = await Promise.all([
           apiRequest('/v1/me', auth), apiRequest(grantsPath, auth)
         ]);
+        let requests = null;
+        if (profile.user?.id === auth.id && profile.user.isAdmin) {
+          try { requests = await apiRequest(administrationPath, auth); }
+          catch (error) { if (error.status !== 404) throw error; }
+        }
         const active = await lookupSignIn();
         if (attempt !== generation) return;
         if (active?.id !== auth.id || active.token !== auth.token) return void refresh();
@@ -119,7 +185,11 @@
         if (!Array.isArray(result?.grants)) throw Error('SDE returned an incomplete list of permissions.');
         el('account').textContent = profile.user.email || profile.user.name || 'Signed in to SDE';
         render(result.grants, auth.id);
-        status.textContent = revocation ? 'Dictionary permission revoked.' :
+        if (Array.isArray(requests?.installations)) {
+          el('installationManagement').hidden = false;
+          renderInstallations(requests.installations, auth.id);
+        }
+        status.textContent = action?.installation ? 'Installation approval updated.' : action ? 'Dictionary permission revoked.' :
           list.childElementCount ? 'Revoke a connection to stop its next sync.' : 'No active dictionary permissions.';
       } catch (error) {
         if (attempt !== generation) return;
@@ -149,20 +219,26 @@
     const api = resolveApi(win);
     const sendFetch = options.fetch || win.fetch.bind(win);
     const apiRequest = (path, auth, method, body) => request(sendFetch, api + path, auth, method, body);
-    if (!win.opener) {
+    const el = id => doc.getElementById(id);
+    const opener = win.opener;
+    if (!win.location.hash && !opener) {
       startManagement(win, doc, lookupSignIn, apiRequest);
       return;
     }
     const params = new URLSearchParams(win.location.hash.slice(1));
     const nonce = params.get('nonce'), language = params.get('language');
-    if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(nonce || '') || !languages.has(language)) return;
-    const opener = win.opener;
+    if (!opener || opener.closed || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(nonce || '') ||
+        !languages.has(language)) {
+      el('status').textContent = 'Open Settings → Global → Lookup sources → Connect to SDE from the sheet to start a new connection.';
+      return;
+    }
     const apiLanguage = language === 'Brazilian Portuguese' ? 'Portuguese' : language;
-    const el = id => doc.getElementById(id);
     let peer = '', epoch = 0, session = null, consent = false, knownRevision = null, busy = false, scheduled = false;
     let socket = null, socketRevision = null, lastSocketEvent = 0, lastSnapshotCheck = 0, retrySocketAfter = 0;
     let stopped = false, deadline = null, expiresAt = 0, expiryTimer = null;
-    let persistent = false, legacyFallback = false, handoff = null, handoffTimer = null;
+    let persistent = false, legacyFallback = false, handoff = null, handoffTimer = null, registeredInstallation = false;
+    let handshakeError = '';
+    let checkingInstallation = false, candidate = null, requestingInstallation = false, requestStatus = '';
     function post(type, payload) {
       if (!peer || opener.closed) return;
       opener.postMessage({type:prefix + type,nonce,language,...payload},peer);
@@ -308,7 +384,7 @@
           try { await offerGrant(generation, auth); return; }
           catch (error) {
             if (!current(generation)) return;
-            if (![404,405,501].includes(error.status)) {
+            if (registeredInstallation || ![404,405,501].includes(error.status)) {
               if ([401,403].includes(error.status)) throw error;
               consent = false;
               paint('Could not create the permission. Check your connection and try again.',{allow:true});
@@ -361,9 +437,101 @@
         if (scheduled) { scheduled = false; void refresh(); }
       }
     }
+    function acceptHello(origin, capability, registered = false) {
+      if (stopped || opener.closed || (peer && peer !== origin)) return;
+      if (!peer) {
+        peer = origin;
+        persistent = capability === persistentCapability;
+        registeredInstallation = registered;
+        el('installationForm').hidden = true;
+        win.clearTimeout(deadline);
+        void refresh();
+      }
+      post('status',{state:consent && knownRevision !== null ? 'connected' : 'ready'});
+    }
+    function showInstallationStatus() {
+      const message = requestStatus === 'pending' ?
+        'Approval requested. Check approval after your SDE administrator has reviewed the installation.' :
+        requestStatus === 'denied' ? 'This installation is denied. Contact your SDE administrator.' :
+        'This Sheets installation needs admin approval for dictionary sync.';
+      paint(message);
+    }
+    async function verifyInstallation(request) {
+      if (checkingInstallation || stopped || opener.closed || peer) return;
+      const {origin, capability, workbook} = request;
+      checkingInstallation = true;
+      const url = new URL(installationPath, api);
+      url.searchParams.set('origin', origin);
+      try {
+        const response = await sendFetch(url.href,{credentials:'omit',cache:'no-store',redirect:'error',
+          signal:AbortSignal.timeout(5000)});
+        if (stopped || peer) return;
+        if (response.status === 204 && capability === persistentCapability) {
+          acceptHello(origin, capability, true);
+          return;
+        }
+        if (![204,403,404].includes(response.status)) throw Error('Could not check this installation.');
+        if (!candidate) {
+          candidate = request;
+          win.clearTimeout(deadline);
+          el('installationOrigin').textContent = origin;
+          el('sheetTitle').value = typeof workbook?.title === 'string' ? workbook.title.slice(0,250) : '';
+          el('sheetLink').value = typeof workbook?.id === 'string' && sheetIdPattern.test(workbook.id) ? sheetUrl(workbook.id) : '';
+          opener.postMessage({type:prefix + 'status',nonce,language,state:'retrying',
+            message:'Check the SDE window to complete installation approval.'},origin);
+        }
+        el('installationForm').hidden = response.status !== 403 || capability !== persistentCapability;
+        if (capability !== persistentCapability) {
+          paint('Update the Apps Script sidebar to use dictionary sync on this installation.');
+        } else if (response.status === 404) {
+          paint('This SDE server does not support installation approvals yet.');
+        } else {
+          showInstallationStatus();
+        }
+      } catch {
+        if (stopped || peer) return;
+        handshakeError = 'Could not check this Sheets installation with SDE. Open Connect to SDE again.';
+        paint('Could not check this Sheets installation with SDE. The connection will retry.');
+      } finally { checkingInstallation = false; }
+    }
+    async function requestInstallation(event) {
+      event.preventDefault();
+      if (!candidate || requestingInstallation || stopped || opener.closed || peer) return;
+      const request = candidate;
+      requestingInstallation = true;
+      el('requestInstallation').disabled = true;
+      try {
+        const sheetId = sheetIdFromLink(el('sheetLink').value.trim());
+        const auth = await lookupSignIn();
+        if (stopped || opener.closed || peer) return;
+        if (!auth) {
+          paint('Sign in to SDE, then request approval here.',{signin:true});
+          return;
+        }
+        const result = await apiRequest(requestsPath, auth, 'POST', {
+          origin:request.origin, language:apiLanguage, sheetId, sheetTitle:el('sheetTitle').value.trim()
+        });
+        if (stopped || opener.closed || peer) return;
+        requestStatus = result?.status;
+        if (requestStatus === 'approved') void verifyInstallation(request);
+        else showInstallationStatus();
+      } catch (error) {
+        if (!stopped && !peer) paint(error.message,{signin:error.status === 401});
+      } finally {
+        requestingInstallation = false;
+        el('requestInstallation').disabled = false;
+      }
+    }
+    paint('Waiting for the Patch translator sidebar…');
     win.addEventListener('message',event => {
-      if (stopped || event.source !== opener || !trustedSender(event.origin,win.location.origin) ||
-          event.data?.nonce !== nonce || event.data.language !== language || (peer && peer !== event.origin)) return;
+      if (stopped || event.source !== opener || event.data?.nonce !== nonce ||
+          event.data.language !== language || (peer && peer !== event.origin)) return;
+      if (!peer && !trustedSender(event.origin,win.location.origin)) {
+        if (!candidate && event.data.type === prefix + 'hello' && sheetsSandboxOrigin.test(event.origin)) {
+          void verifyInstallation({origin:event.origin,capability:event.data.capability,workbook:event.data.workbook});
+        }
+        return;
+      }
       if (event.data.type === prefix + 'disconnect' && peer) { stop(); return; }
       if (event.data.type === prefix + 'grant-saved' && handoff && event.data.grantId === handoff.id) {
         handoff = null;
@@ -372,14 +540,7 @@
         win.close();
         return;
       }
-      if (event.data.type !== prefix + 'hello') return;
-      if (!peer) {
-        peer = event.origin;
-        persistent = event.data.capability === persistentCapability;
-        win.clearTimeout(deadline);
-        void refresh();
-      }
-      post('status',{state:consent && knownRevision !== null ? 'connected' : 'ready'});
+      if (event.data.type === prefix + 'hello') acceptHello(event.origin, event.data.capability);
     });
     el('allow').addEventListener('click',() => {
       if (!peer || !session || stopped || consent) return;
@@ -387,7 +548,12 @@
       paint('Connecting to the ' + language + ' dictionary…',{disconnect:true});
       void refresh();
     });
-    el('check').addEventListener('click',() => void refresh());
+    el('installationForm').addEventListener('submit',requestInstallation);
+    el('checkInstallation').addEventListener('click',() => { if (candidate) void verifyInstallation(candidate); });
+    el('check').addEventListener('click',() => {
+      if (peer) void refresh();
+      else if (candidate) showInstallationStatus();
+    });
     el('disconnect').addEventListener('click',stop);
     const accountChannel = win.BroadcastChannel ? new win.BroadcastChannel('sdeditor-cloud-account') : null;
     if (accountChannel) accountChannel.onmessage = event => {
@@ -404,7 +570,9 @@
       void refresh();
     },20000);
     deadline = win.setTimeout(() => {
-      if (!peer) { stop(); paint('This window could not verify the rehearsal add-on. Open the connection again from its Global settings.'); }
+      if (peer) return;
+      stop();
+      paint(handshakeError || 'The sidebar did not respond. Return to the sheet and open Connect to SDE again.');
     },30000);
   }
   if (typeof module === 'object' && module.exports) module.exports = {start,trustedSender,dictionaryEntries};
