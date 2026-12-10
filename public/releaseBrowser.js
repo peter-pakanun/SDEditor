@@ -1,0 +1,220 @@
+/* Vue adapter for the release chooser. Graph edges follow their measured row headers. */
+(function (root) {
+  'use strict';
+
+  const laneX = { origin: 12, team: 32 };
+  const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+  const icon = (name, label) => ({ icon: name, label });
+  const nodeLane = row => row.origin ? 'origin' : 'team';
+
+  function successor(row, rows, previous) {
+    if (!row) return null;
+    const same = rows.find(item => item.key === row.key || (row.team && item.team?.id === row.team.id));
+    if (same || row.team?.type !== 'pending' || !row.team.baselineId || !row.team.zipHash) return same;
+    // An acknowledged checkpoint gets a server entry ID. A pre-existing duplicate
+    // is a different workspace and must not take over the user's selection.
+    const accepted = rows.filter(item => item.team?.type === 'team' && item.team.baselineId === row.team.baselineId
+      && item.team.zipHash === row.team.zipHash && !previous.some(old => old.team?.id === item.team.id));
+    return accepted.length === 1 ? accepted[0] : null;
+  }
+
+  function edgePath(from, to, bypass) {
+    if (from.x === to.x && !bypass) return `M ${from.x} ${from.y} V ${to.y}`;
+    // Follow the Team rail up to the fork or junction on the Origin rail.
+    if (from.x !== to.x && from.x === laneX.origin) [from, to] = [to, from];
+    const bend = Math.sign(to.y - from.y) * Math.min(20, Math.abs(to.y - from.y) / 3);
+    const rail = from.x + (bypass ? 6 : 0);
+    const start = `M ${from.x} ${from.y}`;
+    const leave = bypass ? ` Q ${rail} ${from.y} ${rail} ${from.y + bend}` : '';
+    return start + leave + ` V ${to.y - bend} Q ${rail} ${to.y} ${to.x} ${to.y}`;
+  }
+
+  function geometry(graph, rows) {
+    const top = graph.getBoundingClientRect().top + graph.clientTop;
+    const points = new Map(), paths = [], dots = [];
+    for (const element of graph.querySelectorAll('[data-release-key]')) {
+      const anchor = element.querySelector('[data-release-anchor]');
+      if (!anchor) continue;
+      const { top: anchorTop, height } = anchor.getBoundingClientRect();
+      if (height) points.set(element.dataset.releaseKey, { y: anchorTop + height / 2 - top });
+    }
+    for (const row of rows) {
+      const point = points.get(row.key);
+      if (!point) continue;
+      const kind = nodeLane(row);
+      Object.assign(point, { key: row.key, x: laneX[kind], kind, joined: !!(row.origin && row.team), pending: row.team?.type === 'pending' });
+      dots.push(point);
+    }
+    for (const row of rows) {
+      const from = points.get(row.key);
+      if (!from) continue;
+      for (const parent of row.parents) {
+        const to = points.get(parent.key);
+        if (!to) continue;
+        const bypass = dots.some(dot => dot.kind === parent.kind && dot.y > Math.min(from.y, to.y) && dot.y < Math.max(from.y, to.y));
+        let d = edgePath(from, to, bypass);
+        if (parent.kind === 'team' && from.kind === 'origin' && to.kind === 'origin') {
+          // A single Team import caught up by Origin still has a visible fork
+          // and junction, even when both end points sit on the Origin rail.
+          const rail = laneX.team + (bypass ? 6 : 0);
+          const bend = Math.sign(to.y - from.y) * Math.min(20, Math.abs(to.y - from.y) / 3);
+          d = `M ${from.x} ${from.y} Q ${rail} ${from.y} ${rail} ${from.y + bend} V ${to.y - bend} Q ${rail} ${to.y} ${to.x} ${to.y}`;
+        }
+        paths.push({ key: JSON.stringify([row.key, parent.kind, parent.key]), kind: parent.kind,
+          pending: from.pending || (parent.kind === 'origin' && !row.promoted), d });
+      }
+    }
+    return { dots, paths };
+  }
+
+  const mixin = {
+    components: {
+      ReleaseIcon: {
+        props: { name: { type: String, required: true } },
+        template: '<svg class="releaseIcon" aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use :href="\'vendor/release-icons.svg#\' + name"></use></svg>',
+      },
+    },
+    directives: {
+      releaseGraph: {
+        mounted(element, { instance }) {
+          const observer = new ResizeObserver(() => instance.releaseQueueMeasure());
+          observer.observe(element);
+          element._releaseObserver = observer;
+          instance.releaseQueueMeasure();
+        },
+        unmounted(element) { element._releaseObserver?.disconnect(); },
+      },
+    },
+    data: () => ({ releaseLocalSelection: '', releaseGeometry: { paths: [], dots: [] } }),
+    computed: {
+      releaseRows() {
+        const team = this.sdTeamBranchVisible;
+        const fallbackId = team && this.sdTeamBranch?.origin?.versionId;
+        const allowAssignmentOnly = !this.managedBranch && !this.managedVersions.some(version => version.id === fallbackId);
+        return root.SDReleaseBrowserGraph.build(this.managedVisibleVersions, team ? this.sdTeamBranch : null,
+          team ? this.sdTeamCheckpoints : [], { scope: this.sdTeamScope, headVersionId: this.managedBranch?.headVersionId, allowAssignmentOnly });
+      },
+      releaseDisplay() {
+        const display = {};
+        for (const row of this.releaseRows) display[row.key] = {
+          name: this.releaseName(row), timing: this.releaseTiming(row),
+          branchState: this.releaseBranchState(row), versionState: this.releaseVersionState(row),
+        };
+        return display;
+      },
+      releaseToggleBusy() { return this.managedVersionBusy || this.sdTeamBusy || this.ctBusy; },
+      releaseExpandedKey() {
+        const id = this.selectedManagedVersionId;
+        if (id) return this.releaseRows.find(row => row.origin?.id === id)?.key || '';
+        return this.releaseLocalSelection;
+      },
+    },
+    watch: {
+      sdTeamScopeKey() {
+        this.releaseLocalSelection = '';
+        if (this.selectedManagedVersionId) this.releaseClearOrigin();
+      },
+      releaseExpandedKey() { this.$nextTick(this.releaseQueueMeasure); },
+      releaseRows(rows, oldRows) {
+        const focused = root.document?.activeElement;
+        const detail = focused?.closest('.releaseDetailRow');
+        const header = detail?.previousElementSibling || focused?.closest('[data-release-key]');
+        const oldKey = header?.dataset.releaseKey;
+        const nextFocus = successor(oldRows.find(row => row.key === oldKey), rows, oldRows);
+        if (nextFocus && (nextFocus.key !== oldKey || detail)) this.$nextTick(() => {
+          if (focused.isConnected || root.document.activeElement !== root.document.body) return;
+          const elements = this.$refs.releaseGraph?.querySelectorAll('[data-release-key]') || [];
+          const header = Array.from(elements).find(item => item.dataset.releaseKey === nextFocus.key);
+          const actions = detail && header?.nextElementSibling?.matches('.releaseDetailRow')
+            ? Array.from(header.nextElementSibling.querySelectorAll('button:not(:disabled)')) : [];
+          const action = actions.find(button => focused.tagName === 'BUTTON' && button.textContent.trim() === focused.textContent.trim());
+          (action || header?.querySelector('button[aria-expanded]'))?.focus({ preventScroll: true });
+        });
+        const selected = successor(oldRows.find(row => row.key === this.releaseLocalSelection), rows, oldRows);
+        this.releaseLocalSelection = selected?.key || '';
+        if (!this.selectedManagedVersionId && selected?.origin && !selected.originAssignmentOnly) {
+          this.releaseLocalSelection = '';
+          this.managedReadDetails(selected.origin.id);
+        } else if (this.selectedManagedVersionId && oldRows.some(row => row.origin?.id === this.selectedManagedVersionId)
+          && !rows.some(row => row.origin?.id === this.selectedManagedVersionId)) this.releaseClearOrigin();
+        this.$nextTick(this.releaseQueueMeasure);
+      },
+    },
+    beforeUnmount() { if (this._releaseFrame) root.cancelAnimationFrame(this._releaseFrame); },
+    methods: {
+      releaseQueueMeasure() {
+        if (this._releaseFrame || !this.$refs.releaseGraph) return;
+        this._releaseFrame = root.requestAnimationFrame(() => {
+          this._releaseFrame = 0;
+          if (this.$refs.releaseGraph) this.releaseGeometry = geometry(this.$refs.releaseGraph, this.releaseRows);
+        });
+      },
+      releaseClearOrigin() {
+        this.closeManagedPresence();
+        this.selectedManagedVersionId = '';
+        this.managedVersionDetails = null;
+        this.managedDetailsLoaded = this.managedDetailsLoading = false;
+        this._managedDetailPending = null;
+        this._managedDetailRun = (this._managedDetailRun || 0) + 1;
+      },
+      releaseToggle(row) {
+        if (this.releaseToggleBusy) return;
+        if (this.releaseExpandedKey === row.key) {
+          this.releaseLocalSelection = '';
+          this.releaseClearOrigin();
+        } else if (row.origin && !row.originAssignmentOnly) {
+          this.releaseLocalSelection = '';
+          return this.managedReadDetails(row.origin.id);
+        } else {
+          this.releaseClearOrigin();
+          this.releaseLocalSelection = row.key;
+        }
+      },
+      releaseName(row) { return row.origin?.name || this.sdTeamNodeName(row.team); },
+      releaseTeamParentName(row) {
+        const parent = row.teamParentKey && this.releaseRows.find(candidate => candidate.key === row.teamParentKey);
+        if (parent) return this.releaseName(parent);
+        const node = row.team;
+        if (node.adoptedExisting || node.adoptExisting) return 'Independent import';
+        if (node.parentId || node.parentHeadId) return 'Team entry ' + (node.parentId || node.parentHeadId);
+        if (node.parentOriginVersionId) return 'Origin release ' + node.parentOriginVersionId;
+        if (node.parentCheckpointId) return 'Queued import ' + node.parentCheckpointId;
+        if (node.parentRoomId) return 'Workspace ' + node.parentRoomId;
+        return node.parentBaselineId || '';
+      },
+      releaseBranchState(row) {
+        const originHead = row.origin && this.managedVersionIsHead(row.origin);
+        const teamHead = !!row.team && row.team.id === this.sdTeamBranch?.head?.id;
+        if (originHead || teamHead) return icon('line-dot-top-vertical', (originHead && teamHead ? 'Origin and Team' : originHead ? 'Origin' : 'Team') + ' HEAD');
+        if (row.team?.type === 'pending') return icon('cloud-upload', 'Queued Team import');
+        if (row.origin && !row.originAssignmentOnly && !row.promoted && this.managedPromotionCandidate(row.origin)) return icon('git-pull-request-draft', 'Awaiting promotion');
+        return null;
+      },
+      releaseVersionState(row) {
+        if (row.origin?.status === 'withdrawn') return icon('archive', 'Withdrawn');
+        if (row.origin?.status === 'draft') return icon('file-pen-line', 'Draft');
+        if (row.origin && (row.originAssignmentOnly ? row.originAssignment?.ended : this.managedVersionEnded(row.origin))) return icon('folder-lock', 'Ended');
+        if (row.team?.type === 'pending') {
+          const blocked = this.sdTeamDuplicateVersion?.baselineId === row.team.baselineId
+            || this.sdTeamSyncConflict && row.team.id === this.sdTeamCheckpoints[0]?.id;
+          return blocked ? icon('cloud-off', 'Team sync blocked') : icon('hard-drive', 'On this device · awaiting team sync');
+        }
+        return icon('folder-open', 'Open');
+      },
+      releaseTiming(row) {
+        if (row.origin) {
+          const instant = row.origin.deadlineAt;
+          if (!instant || !Number.isFinite(Date.parse(instant))) return null;
+          return { instant, text: this.managedReminder(instant), title: this.managedDeadlineTooltip(instant) };
+        }
+        const date = this.sdTeamNodeDates(row.team).at(-1);
+        if (!date) return null;
+        const label = date.label === 'Last edited' ? 'Edited' : 'Imported';
+        return { text: label + ' ' + shortDate.format(new Date(date.instant)), title: date.label + ' ' + this.managedTimestampTooltip(date.instant), instant: date.instant };
+      },
+    },
+  };
+
+  if (typeof module === 'object' && module.exports) module.exports = { mixin, geometry, successor };
+  else root.SDReleaseBrowser = { mixin };
+})(typeof window === 'object' ? window : globalThis);

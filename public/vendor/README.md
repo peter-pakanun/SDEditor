@@ -1,4 +1,8 @@
-# Browser XML dependency
+# Vendored browser assets
+
+The release chooser uses `release-icons.svg`, a subset of the SVG geometry from `@lucide/svelte` 1.61.0 used by SDE2. The upstream licenses are in `lucide-LICENSE.txt`.
+
+## Browser XML parser
 
 `fast-xml-parser-5.11.2.min.js` is the unmodified Fast XML Parser 5.11.2 browser build (`lib/fxparser.min.js`) from the official npm package, downloaded from:
 

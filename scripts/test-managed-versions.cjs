@@ -455,10 +455,20 @@ test('an assigned signed profile retains downloaded Online access during network
 
 test('managed chooser templates gate cached tables, team details and recovery dialogs by current catalog access', () => {
   const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
-  assert.match(html, /<template v-if="managedCatalogAccess">[\s\S]*?onlineVersionTable/);
+  const opening = '<template v-if="managedCatalogAccess">';
+  const start = html.indexOf(opening);
+  assert.notEqual(start, -1);
+  const rest = html.slice(start + opening.length);
+  let depth = 1, guarded = '';
+  for (const tag of rest.matchAll(/<\/?template\b[^>]*>/g)) {
+    depth += tag[0].startsWith('</') ? -1 : 1;
+    if (!depth) { guarded = rest.slice(0, tag.index); break; }
+  }
+  assert.match(guarded, /onlineVersionTable/);
+  assert.match(guarded, /v-if="releaseExpandedKey === row\.key"/);
+  assert.match(guarded, /v-if="row\.origin && !row\.originAssignmentOnly && row\.origin\.id === managedSelectedVersion\?\.id"/);
+  assert.match(guarded, /v-for="row in ctAssignmentRows"/);
   assert.match(html, /v-else-if="!managedCatalogAccess"[^>]*>Your account needs a team language assignment/);
-  assert.match(html, /v-if="managedCatalogAccess && managedSelectedVersion"/);
-  assert.match(html, /v-for="row in ctAssignmentRows"/);
   assert.match(html, /v-if="managedManagerAccess && managedUploadVisible"/);
   assert.match(html, /v-if="managedRecoveryVisible && managedVisibleRecoveryTeam"/);
 });

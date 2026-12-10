@@ -9,6 +9,7 @@ const { tmpdir } = require('node:os');
 const { createServer } = require('node:http');
 const { Readable } = require('node:stream');
 const { randomUUID } = require('node:crypto');
+const { summary: versionRow, expand } = require('./release-browser-fixture-helpers.cjs');
 const codec = require('../public/statDescCodec.js');
 
 const runtimeModules = 'C:/Users/lpeac/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules';
@@ -215,13 +216,17 @@ async function run() {
       const activeId = await page.evaluate(() => window.__managedFixtureApp.managedActiveVersion?.id || window.__managedFixtureApp.activeManagedVersionId);
       if (activeId) {
         // The chooser intentionally waits for a source-row selection before loading team details.
-        const activeRow = page.locator('.onlineVersionTable tbody tr[data-version-id="' + activeId + '"]');
-        await activeRow.locator('td').first().locator('small').first().click();
+        const activeRow = page.locator('.releaseSummaryRow[data-version-id="' + activeId + '"]');
+        await expand(page, activeRow);
         await page.locator('.teamVersionTable tbody tr').first().waitFor();
       }
     };
     const teamRow = (page, language) => page.locator('.teamVersionTable tbody tr[data-language="' + language + '"]');
-    const versionRow = (page, name) => page.locator('.onlineVersionTable tbody tr').filter({ hasText: name });
+    const versionActions = async (page, row) => (await expand(page, row)).locator('.versionRowActions');
+    const openVersion = async (page, name) => {
+      const actions = await versionActions(page, versionRow(page, name));
+      await actions.getByRole('button', { name: 'Open editor', exact: true }).click();
+    };
     const waitWorkspace = (page, version, language) => page.waitForFunction(({ sourceHash, language }) => {
       const vm = window.__managedFixtureApp;
       return vm.sourceLoaded && vm.sourceIdentity === sourceHash && vm.lang === language
@@ -253,7 +258,7 @@ async function run() {
         return vm.cloudSignedIn && !vm.cloudUser?.language && !vm.managedCatalogAccess && !vm.managedOnlineAvailable
           && vm.managedLocalVersionsLoaded && !vm.managedLocalVersionsLoading;
       });
-      assert.equal(await page.locator('.onlineVersionTable tbody tr').count(), 0, phase + ': cached Online rows are hidden');
+      assert.equal(await page.locator('.releaseSummaryRow[data-version-id]').count(), 0, phase + ': cached Online rows are hidden');
       assert.equal(await page.locator('.versionDetails').count(), 0, phase + ': no team details or metadata');
       assert.equal(await page.locator('.onlineVersions').getByRole('button', { name: 'Download original ZIP', exact: true }).count(), 0,
         phase + ': no archive actions');
@@ -347,16 +352,17 @@ async function run() {
       assert.match(await manager.getByRole('tooltip').textContent(), /End every team in HEAD/);
       await manager.evaluate(() => window.__managedFixtureApp.ctOpenUpload());
       assert.equal(await manager.locator('.ctUploadDialog').count(), 0, 'The direct action also blocks an open HEAD');
-      assert.equal(await firstRow.locator('.versionSecondaryActions').getByRole('button', { name: 'Withdraw', exact: true }).isDisabled(), true);
+      const firstActions = await versionActions(manager, firstRow);
+      assert.equal(await firstActions.getByRole('button', { name: 'Withdraw', exact: true }).isDisabled(), true);
       for (const language of api.locals.versions.detail(first.id, 'fixture-manager').teams.map(team => team.language)) {
         versions.collect(first.id, language, 'fixture-manager', { format: 'manifest', idempotencyKey: randomUUID() });
       }
       await versions.idle();
       await manager.evaluate(() => window.__managedFixtureApp.refreshManagedVersions());
-      assert.equal(await firstRow.locator('.versionBadge.ended').isVisible(), true);
+      assert.match(await firstRow.locator('.releaseVersionState').getAttribute('aria-label'), /ended/i);
       for (const theme of ['light', 'grey', 'dark', 'modern-dark']) {
         await manager.evaluate(theme => { const vm = window.__managedFixtureApp; vm.theme = theme; vm.applyTheme(theme); }, theme);
-        const withdraw = firstRow.locator('.versionSecondaryActions').getByRole('button', { name: 'Withdraw', exact: true });
+        const withdraw = firstActions.getByRole('button', { name: 'Withdraw', exact: true });
         assert.equal(await withdraw.isDisabled(), true, 'Ended HEAD remains protected in ' + theme);
         await withdraw.hover(); await manager.getByRole('tooltip').waitFor();
         assert.match(await manager.getByRole('tooltip').textContent(), /HEAD cannot be withdrawn/);
@@ -372,12 +378,12 @@ async function run() {
         await manager.locator('.ctUploadDialog').getByRole('button', { name: 'Close', exact: true }).click();
         await manager.setViewportSize({ width: 1100, height: 820 });
         await manager.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        const actions = firstRow.locator('.versionActionMenu');
-        await actions.locator('summary').focus(); await manager.keyboard.press('Enter');
-        await actions.locator('.versionActionMenuItems').waitFor();
-        assert.equal(await actions.getByRole('button', { name: 'Withdraw', exact: true }).isDisabled(), true);
-        await manager.keyboard.press('Escape');
-        assert.equal(await actions.evaluate(element => element.open), false);
+        const toggle = firstRow.locator('.releaseToggle');
+        await toggle.focus();
+        await manager.keyboard.press('Enter');
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+        await manager.keyboard.press('Space');
+        assert.equal(await firstActions.getByRole('button', { name: 'Withdraw', exact: true }).isDisabled(), true);
         await manager.setViewportSize({ width: 1440, height: 1000 });
       }
       assert.equal(withdrawals.length, 0, 'HEAD attempts do not submit withdrawal requests');
@@ -391,10 +397,14 @@ async function run() {
       await manager.locator('.ctUploadDialog').getByRole('button', { name: 'Close', exact: true }).click();
       const successorZip = new JSZip(); successorZip.file(source.filepath, codec.descEncode(source));
       const next = await publish(await successorZip.generateAsync({ type: 'nodebuffer' }), 'Successor HEAD');
+      await manager.waitForFunction(() => !window.__managedFixtureApp._managedRefreshPending);
       await manager.evaluate(() => window.__managedFixtureApp.refreshManagedVersions());
+      await manager.waitForFunction(id => window.__managedFixtureApp.managedHeadVersion?.id === id, next.id);
       assert.equal(await uploadNext.isDisabled(), true, 'The new open HEAD blocks another successor');
-      assert.equal(await versionRow(manager, next.name).locator('.versionSecondaryActions').getByRole('button', { name: 'Withdraw', exact: true }).isDisabled(), true);
-      const withdrawOlder = firstRow.locator('.versionSecondaryActions').getByRole('button', { name: 'Withdraw', exact: true });
+      const nextActions = await versionActions(manager, versionRow(manager, next.name));
+      assert.equal(await nextActions.getByRole('button', { name: 'Withdraw', exact: true }).isDisabled(), true);
+      await expand(manager, firstRow);
+      const withdrawOlder = firstActions.getByRole('button', { name: 'Withdraw', exact: true });
       assert.equal(await withdrawOlder.isEnabled(), true);
       await withdrawOlder.click(); await manager.locator('.appDialogCancel').waitFor(); await manager.keyboard.press('Escape');
       assert.equal(withdrawals.length, 0, 'Escape cancels withdrawal of an older version');
@@ -462,7 +472,7 @@ async function run() {
         await checkOfflineImportDialog(translator, { keyboard: theme === 'light' });
       }
       await openStatusChooser(translator);
-      await versionRow(translator, first.name).getByRole('button', { name: 'Open editor', exact: true }).click();
+      await openVersion(translator, first.name);
       await waitWorkspace(translator, first, 'Thai');
       await checkStatusVersion(translator, first.name, { online: true, deadline: true });
       await openStatusChooser(translator);
@@ -471,7 +481,7 @@ async function run() {
       await checkStatusVersion(translator, first.name, { deadline: true });
       await checkOfflineImportDialog(translator, { keyboard: true });
       await openStatusChooser(translator);
-      await versionRow(translator, first.name).getByRole('button', { name: 'Open editor', exact: true }).click();
+      await openVersion(translator, first.name);
       await waitWorkspace(translator, first, 'Thai');
       await checkStatusVersion(translator, first.name, { online: true, deadline: true });
       await openStatusChooser(translator);
@@ -531,7 +541,7 @@ async function run() {
       await checkStatusVersion(translator, successor.name, { deadline: true });
       results.push('Actual Next Version import creates a distinct standalone baseline and room, carries Saved work, preserves the previous version, and manager publication adopts the room without replacing saves or history');
       await openStatusChooser(translator);
-      await versionRow(translator, successor.name).getByRole('button', { name: 'Open editor', exact: true }).click();
+      await openVersion(translator, successor.name);
       await waitWorkspace(translator, successor, 'Thai');
       await translator.route(apiOrigin + '/**', route => route.abort());
       await translator.evaluate(async () => {
@@ -595,7 +605,7 @@ async function run() {
     await catalogProbe.getByRole('button', { name: 'PoE2 Path of Exile 2', exact: true }).click();
     await catalogProbe.getByRole('region', { name: 'Source versions' }).waitFor(); await initialList.wait();
     await catalogProbe.locator('.onlineVersions .versionLoading').filter({ hasText: 'Loading online versions…' }).waitFor();
-    assert.equal(await catalogProbe.locator('.onlineVersionTable tbody tr').count(), 0);
+    assert.equal(await catalogProbe.locator('.releaseSummaryRow[data-version-id]').count(), 0);
     assert.equal(await catalogProbe.getByText('No source versions have been published for this game.', { exact: true }).count(), 0,
       'Pending initial metadata does not flash the settled empty state');
     assert.equal(await catalogProbe.locator('.versionCatalogHeader .browserWorkSpinner').count(), 0,
@@ -607,7 +617,7 @@ async function run() {
       return { loading: vm.managedCatalogLoading, loaded: vm.managedCatalogLoaded, requestPending: !!vm._managedRefreshPending,
         scopeRun: vm._managedScopeRun, text: element?.textContent.trim() || '',
         visible: !!element && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0,
-        spinnerWidth: spinner?.getBoundingClientRect().width || 0, rows: document.querySelectorAll('.onlineVersionTable tbody tr').length };
+        spinnerWidth: spinner?.getBoundingClientRect().width || 0, rows: document.querySelectorAll('.releaseSummaryRow[data-version-id]').length };
     });
     const beforeCapture = await loadingSnapshot(), captureStarted = Date.now();
     await catalogProbe.screenshot({ path: join(directory, 'catalog-initial-loading.png'), fullPage: false });
@@ -620,31 +630,31 @@ async function run() {
       assert.equal(state.visible, true, 'Initial loader remains visually present before and after screenshot');
       assert.equal(state.text, 'Loading online versions…'); assert.ok(state.spinnerWidth > 0, 'Initial spinner has visible dimensions');
     }
-    await initialList.release(); await catalogProbe.locator('.onlineVersionTable tbody tr').first().waitFor();
+    await initialList.release(); await catalogProbe.locator('.releaseSummaryRow[data-version-id]').first().waitFor();
     assert.equal(initialDetails.wasRequested(), false, 'Initial catalog render does not prefetch any team details');
     assert.equal(await catalogProbe.locator('.versionDetails').count(), 0, 'Team details wait for explicit source selection');
-    await versionRow(catalogProbe, version.name).locator('.versionSelect').click(); await initialDetails.wait();
+    await versionRow(catalogProbe, version.name).locator('.releaseToggle').click(); await initialDetails.wait();
     const heldAssignments = await catalogProbe.evaluate(() => window.__managedFixtureApp.ctAssignmentRows.length);
     if (!heldAssignments) await catalogProbe.locator('.versionLoading').filter({ hasText: 'Loading team details…' }).waitFor();
     else assert.equal(await catalogProbe.locator('.teamVersionTable tbody tr').count(), heldAssignments, 'Assignments already present in the list response remain visible while details are held');
-    assert.equal(await catalogProbe.locator('.onlineVersionTable tbody tr').count(), 1);
+    assert.equal(await catalogProbe.locator('.releaseSummaryRow[data-version-id]').count(), 1);
     assert.equal(await catalogProbe.locator('.teamVersionTable tbody tr').count(), heldAssignments);
-    assert.equal(await catalogProbe.locator('.onlineVersions .versionLoading').count(), 0);
+    assert.equal(await catalogProbe.getByText('Loading online versions…', { exact: true }).count(), 0);
     await assertMetadataOnly(catalogProbe, 'Source row displayed before initial team-details response');
     await initialDetails.release(); await catalogProbe.locator('.teamVersionTable tbody tr').first().waitFor();
     assert.equal(await catalogProbe.locator('.teamVersionTable tbody tr').count(), 12);
     await catalogProbe.waitForFunction(() => !window.__managedFixtureApp._managedRefreshPending);
     await assertMetadataOnly(catalogProbe, 'Settled initial source/team metadata');
     const stableMetadata = await catalogProbe.evaluate(() => {
-      window.__catalogStableNodes = { sourceRow: document.querySelector('.onlineVersionTable tbody tr'),
+      window.__catalogStableNodes = { sourceRow: document.querySelector('.releaseSummaryRow[data-version-id]'),
         teamRow: document.querySelector('.teamVersionTable tbody tr'), header: document.querySelector('.versionDetails h2') };
       return { version: window.__catalogStableNodes.sourceRow.textContent, team: window.__catalogStableNodes.teamRow.textContent,
         header: window.__catalogStableNodes.header.textContent };
     });
     const assertSettledCatalog = async () => {
-      const current = await catalogProbe.evaluate(() => ({ version: document.querySelector('.onlineVersionTable tbody tr')?.textContent,
+      const current = await catalogProbe.evaluate(() => ({ version: document.querySelector('.releaseSummaryRow[data-version-id]')?.textContent,
         team: document.querySelector('.teamVersionTable tbody tr')?.textContent, header: document.querySelector('.versionDetails h2')?.textContent,
-        sameRows: window.__catalogStableNodes.sourceRow === document.querySelector('.onlineVersionTable tbody tr')
+        sameRows: window.__catalogStableNodes.sourceRow === document.querySelector('.releaseSummaryRow[data-version-id]')
           && window.__catalogStableNodes.teamRow === document.querySelector('.teamVersionTable tbody tr') }));
       assert.deepEqual({ version: current.version, team: current.team, header: current.header }, stableMetadata,
         'Settled cached metadata stays visible during background requests');
@@ -681,7 +691,7 @@ async function run() {
       assert.equal(await manager.locator('html').getAttribute('data-theme'), theme);
       assert.equal(await manager.locator('.versionProgressTrack').count(), 12);
       assert.equal(await manager.locator('.teamVersionTable thead th').count(), 4);
-      assert.equal(await manager.locator('.onlineVersions thead th').count(), 4);
+      assert.equal(await manager.locator('.releaseTable > thead th').count(), 6);
       const columnNames = await manager.locator('.versionTable th').allTextContents();
       assert.equal(columnNames.some(name => /Window|Teams ended/i.test(name)), false, 'Window and collection-summary columns are removed');
       const progress = await thaiRow.locator('.versionProgress').evaluate(element => ({
@@ -690,17 +700,17 @@ async function run() {
       }));
       assert.deepEqual(progress, { saved: '1', total: '2', widths: [0, 50, 50] }, 'Revised remains part of Saved, using Missing + Saved denominator');
       const layout = await manager.evaluate(() => ({
-        alignment: Array.from(document.querySelectorAll('.versionTable th, .versionTable td')).map(cell => getComputedStyle(cell).verticalAlign),
+        alignment: Array.from(document.querySelectorAll('.teamVersionTable th, .teamVersionTable td')).map(cell => getComputedStyle(cell).verticalAlign),
         badges: Array.from(document.querySelectorAll('.versionCatalog .versionBadge')).map(badge => ({ height: badge.getBoundingClientRect().height,
           minWidth: getComputedStyle(badge).minWidth, fontSize: parseFloat(getComputedStyle(badge).fontSize) })),
-        nativeTitles: document.querySelectorAll('.versionTable [title]').length,
+        nativeTitles: document.querySelectorAll('.teamVersionTable [title]').length,
       }));
       assert.ok(layout.alignment.every(alignment => alignment === 'middle'), 'Headers and data cells center vertically in ' + theme);
       assert.ok(layout.badges.every(badge => badge.height <= 22 && badge.minWidth === '0px' && badge.fontSize <= 11), 'Compact badges in ' + theme);
       assert.equal(layout.nativeTitles, 0, 'Dashboard table uses shared tooltips only in ' + theme);
       assert.equal(await thaiRow.getByRole('button', { name: 'Open editor', exact: true }).evaluate(element => element.classList.contains('primaryAction')), false,
         'Manager team actions keep equal prominence across all languages');
-      await checkTooltip(manager, manager.locator('.onlineVersions time').first(), /local/);
+      await checkTooltip(manager, versionRow(manager, version.name).locator('.releaseTiming time'), /local/);
       await checkTooltip(manager, thaiRow.locator('.versionProgress'), /Revised: 1 \(included in Saved\)/);
       assert.equal(await manager.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), true, 'No page overflow in ' + theme);
       await manager.locator('.teamVersionTable tbody tr').nth(2).hover();
@@ -715,43 +725,19 @@ async function run() {
     results.push('Prepared upload discovers matching standalone Saved work/history/presence and reuses its room; 12-team combined progress, compact aligned badges, hover/keyboard tooltips in four themes');
     const managerVersionRow = versionRow(manager, version.name);
     const managerBeforeRowOpen = await entryScope(manager);
-    await managerVersionRow.locator('td').first().locator('small').first().dblclick();
-    await manager.waitForFunction(() => !window.__managedFixtureApp.managedVersionBusy);
-    assert.deepEqual(await entryScope(manager), managerBeforeRowOpen, 'Manager Online double-click selects without choosing a team language');
-    assert.equal(await managerVersionRow.getByRole('button', { name: 'Open editor', exact: true }).count(), 0,
-      'Manager upper row has no implicit-language Open editor action');
-    await managerVersionRow.locator('.versionSelect').focus(); await manager.keyboard.press('Enter');
+    const managerToggle = managerVersionRow.locator('.releaseToggle');
+    const managerActions = await versionActions(manager, managerVersionRow);
+    assert.equal(await managerActions.getByRole('button', { name: 'Open editor', exact: true }).count(), 0,
+      'Manager chooses an explicit team in the assignment table');
+    await managerToggle.focus(); await manager.keyboard.press('Space');
+    assert.equal(await managerToggle.getAttribute('aria-expanded'), 'false');
+    await manager.keyboard.press('Enter');
     await manager.waitForFunction(id => window.__managedFixtureApp.managedVersionDetails?.version.id === id, version.id);
-    assert.deepEqual(await entryScope(manager), managerBeforeRowOpen, 'Manager version name is a keyboard-selectable details control');
-    assert.deepEqual(await manager.locator('.versionDetails > .versionPanelHeading button').allTextContents(), ['Add content group'], 'Details retain the group publisher; source archive actions reside in the upper table');
+    assert.deepEqual(await entryScope(manager), managerBeforeRowOpen, 'Expanding an Origin leaves the editor language and workspace untouched');
     await manager.setViewportSize({ width: 1100, height: 820 });
-    // Resize closes floating menus; settle that event before the keyboard opens one.
-    await manager.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const actionMenu = managerVersionRow.locator('.versionActionMenu'), menuSummary = actionMenu.locator('summary');
-    const closedRowHeight = await managerVersionRow.evaluate(element => element.getBoundingClientRect().height);
-    const checkFloatingMenu = async () => {
-      await actionMenu.locator('.versionActionMenuItems').waitFor();
-      await manager.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      const geometry = await actionMenu.evaluate(element => {
-        const items = element.querySelector('.versionActionMenuItems'), bounds = items.getBoundingClientRect();
-        return { fixed: getComputedStyle(items).position === 'fixed', rowHeight: element.closest('tr').getBoundingClientRect().height,
-          visible: bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight };
-      });
-      assert.equal(geometry.fixed, true, 'Compact actions float above the table');
-      assert.ok(Math.abs(geometry.rowHeight - closedRowHeight) <= 1, 'Opening compact actions leaves the version row height unchanged');
-      assert.equal(geometry.visible, true, 'Floating compact actions fit within the viewport');
-    };
-    await menuSummary.waitFor(); await menuSummary.focus(); await manager.keyboard.press('Enter');
-    assert.equal(await actionMenu.getAttribute('open'), '', 'Compact source actions open from the keyboard');
-    await checkFloatingMenu();
-    await manager.locator('.versionCatalogHeader h1').click();
-    assert.equal(await actionMenu.getAttribute('open'), null, 'Clicking outside closes the floating actions');
-    await menuSummary.focus(); await manager.keyboard.press('Space');
-    assert.equal(await actionMenu.getAttribute('open'), '', 'Space also opens compact source actions');
-    await checkFloatingMenu();
-    await actionMenu.getByRole('button', { name: 'Edit name/deadline', exact: true }).click();
+    await managerActions.getByRole('button', { name: 'Edit name/deadline', exact: true }).focus();
+    await manager.keyboard.press('Enter');
     await manager.locator('#versionMetadataName').waitFor();
-    assert.equal(await actionMenu.getAttribute('open'), null, 'Invoking metadata closes the floating actions');
     assert.equal(await manager.locator('#versionMetadataName').inputValue(), version.name);
     assert.equal(await manager.locator('#versionMetadataDeadline').inputValue(), await manager.evaluate(instant => {
       const date = new Date(instant), pad = value => String(value).padStart(2, '0');
@@ -759,46 +745,36 @@ async function run() {
     }, version.deadlineAt), 'Edit version details initializes the deadline in the browser timezone');
     assert.doesNotMatch(await manager.getByRole('dialog', { name: 'Edit version details' }).textContent(), /New Zealand|NZT/);
     await manager.getByRole('dialog', { name: 'Edit version details' }).getByRole('button', { name: 'Cancel', exact: true }).click();
-    await menuSummary.focus();
-    if (await actionMenu.getAttribute('open') === null) await manager.keyboard.press('Space');
-    await manager.keyboard.press('Escape');
-    assert.equal(await actionMenu.getAttribute('open'), null, 'Escape closes the compact menu');
-    assert.equal(await menuSummary.evaluate(element => element === document.activeElement), true, 'Escape returns focus to the action summary');
-    await menuSummary.click();
     const originalDownload = manager.waitForEvent('download');
-    await actionMenu.getByRole('button', { name: 'Download original ZIP', exact: true }).click();
+    await managerActions.getByRole('button', { name: 'Download original ZIP', exact: true }).click();
     const downloadedOriginal = await originalDownload;
-    assert.equal(await actionMenu.getAttribute('open'), null, 'Invoking original download closes the floating actions');
     assert.equal(downloadedOriginal.suggestedFilename(), version.name + '_StatDescriptions.zip');
-    assert.deepEqual(readFileSync(await downloadedOriginal.path()), bytes, 'Upper-row original download preserves the exact ZIP bytes');
-    assert.equal(await manager.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), true, 'Compact action menu stays inside the desktop viewport');
-    await menuSummary.click(); await checkFloatingMenu();
-    // A full-page capture temporarily resizes the viewport and intentionally dismisses floating menus.
-    await manager.screenshot({ path: join(directory, 'dashboard-compact-menu.png'), fullPage: false });
-    await manager.locator('.versionCatalogHeader h1').click();
+    assert.deepEqual(readFileSync(await downloadedOriginal.path()), bytes, 'Expanded version downloads the exact original ZIP bytes');
+    assert.equal(await manager.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), true, 'Expanded actions fit a resized desktop viewport');
+    await manager.screenshot({ path: join(directory, 'dashboard-expanded-actions.png'), fullPage: false });
     await manager.setViewportSize({ width: 1440, height: 1000 });
     await openStatusChooser(translator);
     await translator.locator('.teamVersionTable tbody tr').first().waitFor();
     assert.equal(await translator.locator('.teamVersionTable tbody tr').count(), 1);
     assert.equal(await translator.getByRole('button', { name: 'Upload next version', exact: true }).count(), 0);
     const translatorVersionRow = versionRow(translator, version.name);
-    await translatorVersionRow.locator('td').first().locator('small').first().click();
+    const translatorActions = await versionActions(translator, translatorVersionRow);
     assert.equal(await translator.evaluate(() => window.__managedFixtureApp.versionChooserVisible), true, 'Online single-click selects details without opening');
     for (const theme of ['light', 'grey', 'dark', 'modern-dark']) {
       await translator.evaluate(theme => { const vm = window.__managedFixtureApp; vm.theme = theme; vm.applyTheme(theme); }, theme);
-      await checkPrimary(translatorVersionRow.getByRole('button', { name: 'Open editor', exact: true }));
+      await checkPrimary(translatorActions.getByRole('button', { name: 'Open editor', exact: true }));
       await checkPrimary(teamRow(translator, 'Thai').getByRole('button', { name: 'Open editor', exact: true }));
     }
-    await translatorVersionRow.locator('.versionEditorLink').focus(); await translator.keyboard.press('Enter');
+    await translatorActions.getByRole('button', { name: 'Open editor', exact: true }).focus(); await translator.keyboard.press('Enter');
     await waitWorkspace(translator, version, 'Thai');
     await openStatusChooser(translator);
-    await versionRow(translator, version.name).locator('td').first().locator('small').first().dblclick();
+    await teamRow(translator, 'Thai').locator('td').nth(1).dblclick();
     await waitWorkspace(translator, version, 'Thai');
     await openStatusChooser(translator);
     await teamRow(translator, 'Thai').locator('.teamEditorLink').click();
     await waitWorkspace(translator, version, 'Thai');
     await openStatusChooser(translator);
-    await versionRow(translator, version.name).getByRole('button', { name: 'Open editor', exact: true }).click();
+    await openVersion(translator, version.name);
     await waitWorkspace(translator, version, 'Thai');
     await checkStatusVersion(translator, version.name, { deadline: true, online: true });
     await openStatusChooser(translator);
@@ -810,7 +786,7 @@ async function run() {
       await checkOfflineImportDialog(translator, { keyboard: theme === 'light' });
     }
     await openStatusChooser(translator);
-    await versionRow(translator, version.name).getByRole('button', { name: 'Open editor', exact: true }).click();
+    await openVersion(translator, version.name);
     await waitWorkspace(translator, version, 'Thai');
     await checkStatusVersion(translator, version.name, { deadline: true, online: true });
     for (const theme of ['light', 'grey', 'dark', 'modern-dark']) {
@@ -882,7 +858,7 @@ async function run() {
     });
     assert.deepEqual(await checkTranslatedDownload(await repeatedDownload), endingBytes, 'Repeated manifest downloads are byte-identical');
     assert.equal(await thaiRow.locator('td').first().locator('.versionBadge.ended').textContent(), 'Ended');
-    assert.equal(await manager.locator('.onlineVersions tbody tr').first().locator('td').first().locator('.versionBadge.ended').count(), 0,
+    assert.doesNotMatch(await versionRow(manager, version.name).locator('.releaseVersionState').getAttribute('aria-label') || '', /ended/i,
       'Manager version badge waits until every team ends');
     const remainingTeams = await manager.evaluate(() => window.__managedFixtureApp.managedVersionDetails.teams.filter(team => !team.ended).map(team => team.language));
     for (const language of remainingTeams) {
@@ -896,14 +872,14 @@ async function run() {
       await closeExportDialog(manager);
     }
     await manager.waitForFunction(() => window.__managedFixtureApp.managedVersions[0].endedTeamCount === 12);
-    assert.equal(await manager.locator('.onlineVersions tbody tr').first().locator('td').first().locator('.versionBadge.ended').textContent(), 'Ended');
+    assert.match(await versionRow(manager, version.name).locator('.releaseVersionState').getAttribute('aria-label'), /ended/i);
     await translator.evaluate(async () => { await window.__managedFixtureApp.managedRefreshActive(); });
     await checkStatusVersion(translator, version.name, { ended: true, deadline: true, online: true });
     await openStatusChooser(translator);
-    assert.equal(await translator.locator('.onlineVersions tbody tr').first().locator('td').first().locator('.versionBadge.ended').textContent(), 'Ended');
+    assert.match(await versionRow(translator, version.name).locator('.releaseVersionState').getAttribute('aria-label'), /ended/i);
     assert.equal(await translator.locator('.teamVersionTable tbody tr').first().locator('td').first().locator('.versionBadge.ended').textContent(), 'Ended');
     await cancelEntry(translator, () => teamRow(translator, 'Thai').locator('.teamEditorLink').click(), /ended/i);
-    await versionRow(translator, version.name).getByRole('button', { name: 'Open editor', exact: true }).click();
+    await openVersion(translator, version.name);
     await acceptEntryWarning(translator);
     await translator.waitForFunction(() => !window.__managedFixtureApp.managedVersionBusy && !window.__managedFixtureApp.versionChooserVisible);
     await translator.evaluate(filepath => window.__managedFixtureApp.editFile(filepath), source.filepath);
@@ -932,7 +908,7 @@ async function run() {
       throw error;
     });
     await assertMetadataOnly(translator, 'Cached Online game selection without API connectivity');
-    await versionRow(translator, version.name).locator('td').first().locator('small').first().click();
+    await expand(translator, versionRow(translator, version.name));
     await translator.waitForFunction(versionId => {
       const vm = window.__managedFixtureApp, team = vm.managedVersionDetails?.teams.find(team => team.language === 'Thai');
       return vm.managedSelectedVersion?.id === versionId && vm.managedVersionDetails?.version?.id === versionId
@@ -940,7 +916,7 @@ async function run() {
     }, version.id);
     assert.equal(await translator.locator('.versionDetails h2').textContent(), version.name + ' HEAD');
     await assertMetadataOnly(translator, 'Cached Online version/team selection');
-    await versionRow(translator, version.name).getByRole('button', { name: 'Open editor', exact: true }).click();
+    await openVersion(translator, version.name);
     await acceptEntryWarning(translator);
     await translator.waitForFunction(sourceHash => {
       const vm = window.__managedFixtureApp;
@@ -1007,7 +983,7 @@ async function run() {
       && !window.__managedFixtureApp.managedVersionBusy && window.__managedFixtureApp.managedVersionDetails?.teams.length === 12);
     const successor = await manager.evaluate(() => JSON.parse(JSON.stringify(window.__managedFixtureApp.managedSelectedVersion)));
     assert.equal(successor.isHead, true); assert.notEqual(successor.sourceHash, version.sourceHash);
-    assert.equal(await manager.locator('.onlineVersionTable tbody tr').count(), 2);
+    assert.equal(await manager.locator('.releaseSummaryRow[data-version-id]').count(), 2);
     const frenchLink = teamRow(manager, 'French').locator('.teamEditorLink');
     await frenchLink.focus(); await manager.keyboard.press('Enter'); await waitWorkspace(manager, successor, 'French');
     await openStatusChooser(manager); await teamRow(manager, 'German').waitFor();
@@ -1021,22 +997,22 @@ async function run() {
     await openStatusChooser(translator);
     await translator.waitForFunction(() => window.__managedFixtureApp.managedVersions.length === 2);
     const olderRow = versionRow(translator, version.name);
-    await olderRow.locator('td').first().locator('small').first().click();
+    await expand(translator, olderRow);
     await translator.waitForFunction(id => window.__managedFixtureApp.selectedManagedVersionId === id
       && window.__managedFixtureApp.managedVersionDetails?.version.id === id, version.id);
     await cancelEntry(translator, async () => {
-      await olderRow.locator('.versionEditorLink').focus(); await translator.keyboard.press('Enter');
+      await (await versionActions(translator, olderRow)).getByRole('button', { name: 'Open editor', exact: true }).focus(); await translator.keyboard.press('Enter');
     }, /not HEAD[\s\S]*ended/i);
     await cancelEntry(translator, () => teamRow(translator, 'Thai').locator('td').nth(1).dblclick(), /not HEAD[\s\S]*ended/i);
-    await versionRow(translator, successor.name).getByRole('button', { name: 'Open editor', exact: true }).click();
+    await openVersion(translator, successor.name);
     await waitWorkspace(translator, successor, 'Thai');
     await openStatusChooser(translator);
-    await olderRow.locator('td').first().locator('small').first().click();
+    await expand(translator, olderRow);
     await translator.waitForFunction(id => window.__managedFixtureApp.selectedManagedVersionId === id
       && window.__managedFixtureApp.managedVersionDetails?.version.id === id, version.id);
-    await olderRow.locator('td').first().locator('small').first().dblclick(); await acceptEntryWarning(translator);
+    await openVersion(translator, version.name); await acceptEntryWarning(translator);
     await waitWorkspace(translator, version, 'Thai');
-    results.push('Online single-select and translator double-click/name/primary entry, exact-language team links and double-click, manager no-language assumption, compact keyboard/pointer actions, and canceled non-HEAD/ended warnings');
+    results.push('Expandable Origin summaries and explicit translator entry, exact-language team links and double-click, manager assignment selection, keyboard/pointer actions, and canceled non-HEAD/ended warnings');
     const collectionId = api.locals.versions.detail(version.id, 'fixture-manager').teams.find(team => team.language === 'Thai').latestCollection.id;
     const privilegedState = await manager.evaluate(() => {
       const vm = window.__managedFixtureApp;

@@ -7,10 +7,9 @@ normal pre-upgrade backup and required artifacts. No browser storage is cleared.
 Fresh named versions negotiate `manual-v1` and send `promotion: 'manual'`.
 Saving metadata creates a **Draft**. Publishing complete SD or ClientText groups
 creates an **Awaiting promotion** candidate without moving HEAD, including the
-first release. In **Manage version → Online**, choose **Promote** in the
-candidate's Actions (inside the compact Actions menu in narrower windows).
-Review the confirmation, then promote. Selecting or opening a candidate does
-not promote it.
+first release. In **Manage version**, expand the candidate’s Origin row and
+choose **Promote**. Review the confirmation, then promote. You can also expand
+the row with the keyboard by focusing its chevron and pressing Enter or Space.
 
 ## Guards shared with SDE2
 
@@ -56,7 +55,7 @@ background promotion to recover after a crash. The browser persists the exact
 account/game/branch command before sending it. **Resume promotion** reuses that
 command after a lost response or reload; it never refreshes its guards silently.
 
-Pending publications are discoverable under Online. **Resume publication**
+Pending publications appear above the version table. **Resume publication**
 continues their original request. **Cancel publication** cancels only unaccepted
 uploads and retains originals and accepted work. A possibly accepted group must
 be resumed to recover its acknowledgement. A Draft cannot be promoted; add and

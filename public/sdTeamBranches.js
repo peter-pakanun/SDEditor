@@ -83,10 +83,6 @@
       },
       sdTeamSharedOriginalsVisible() { return !!this.sdTeamScope && this.sdTeamPolicy?.statDescriptionOriginals === ORIGINAL_POLICY; },
       sdTeamGraphRows() { return graphRows(this.sdTeamBranch, this.sdTeamCheckpoints); },
-      sdTeamGraphLanes() {
-        return [{ title: 'Origin', nodes: this.sdTeamGraphRows.filter(node => node.type === 'origin') },
-          { title: 'Team branch', nodes: this.sdTeamGraphRows.filter(node => node.type !== 'origin') }];
-      },
       sdTeamWorkingNode() { return this.sdTeamCheckpoints.at(-1) || predecessor(this.sdTeamBranch); },
       sdTeamSharedNode() { return predecessor(this.sdTeamBranch); },
       sdTeamEarlierLocalVersions() {
@@ -555,11 +551,6 @@
       },
       sdTeamNodeActive(node) {
         return this.sourceIdentity === node.baselineId && (node.groupId || '') === (this.activeContentGroup?.id || '');
-      },
-      sdTeamNodeParent(node) {
-        const parent = this.sdTeamGraphRows.find(row => row.id !== node.id && (node.parentId && row.id === node.parentId
-          || node.parentBaselineId && row.baselineId === node.parentBaselineId || node.parentRoomId && row.roomId === node.parentRoomId));
-        return parent && this.sdTeamNodeName(parent);
       },
       sdTeamEntryLink(node) { return node?.link || (node?.id === this.sdTeamBranch?.head?.id ? this.sdTeamBranch.link : null); },
       sdTeamOriginalDetails(original) {

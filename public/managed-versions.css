@@ -29,26 +29,14 @@
 .versionTable tr.selected { background: var(--ui-accent-soft); }
 .versionCatalog table.versionTable:not(#table) tbody > tr:hover { background: var(--ui-accent-soft); }
 .versionCatalog table.versionTable:not(#table) th:hover { background: var(--color-bg2); }
-.versionTable small, .versionSelect small { display: block; color: var(--ui-muted); margin-top: 5px; }
-.versionTable .versionSelect { border: 0; padding: 0; background: transparent; text-align: left; width: 100%; }
-.versionNameLine .versionSelect { width: auto; max-width: 100%; }
-.versionSelect strong { overflow-wrap: anywhere; }
-.versionEditorLink, .teamEditorLink { color: var(--ui-accent); text-decoration: none; border-radius: 3px; overflow-wrap: anywhere; }
-.versionEditorLink:hover, .teamEditorLink:hover { text-decoration: underline; }
-.versionEditorLink[aria-disabled="true"], .teamEditorLink[aria-disabled="true"] { opacity: .55; cursor: default; }
-.versionEditorLink:focus-visible, .teamEditorLink:focus-visible, .versionActionMenu > summary:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
-.onlineVersionTable tbody > tr { cursor: pointer; }
-.versionRowActions, .versionSecondaryActions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.versionRowActions { min-width: 140px; }
+.versionTable small { display: block; color: var(--ui-muted); margin-top: 5px; }
+.teamEditorLink { color: var(--ui-accent); text-decoration: none; border-radius: 3px; overflow-wrap: anywhere; }
+.teamEditorLink:hover { text-decoration: underline; }
+.teamEditorLink[aria-disabled="true"] { opacity: .55; cursor: default; }
+.teamEditorLink:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
+.releaseSummaryRow { cursor: pointer; }
+.versionRowActions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .versionRowActions button { white-space: nowrap; }
-.versionActionMenu { display: none; }
-.versionActionMenu > summary { display: inline-flex; align-items: center; gap: 8px; padding: 7px 11px; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--color-element-alt); color: var(--color-font); font-size: 13px; line-height: 1.4; cursor: pointer; list-style: none; }
-.versionActionMenu > summary::-webkit-details-marker { display: none; }
-.versionActionMenu > summary::after { content: '▾'; font-size: 11px; }
-.versionActionMenu[open] > summary::after { content: '▴'; }
-.versionActionMenu > summary[aria-disabled="true"] { opacity: .55; cursor: default; }
-.versionActionMenuItems { position: fixed; z-index: 1300; display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin: 0; padding: 8px; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--color-element); box-sizing: border-box; min-width: 150px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; box-shadow: var(--ui-shadow); }
-.versionActionMenuItems button { text-align: left; }
 .versionCatalog .versionBadge, .versionModal .versionBadge, .versionStatusIdentity .versionBadge, .editorVersionContext .versionBadge { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 0; height: auto; min-height: 0; border: 0; border-radius: 4px; padding: 2px 6px; font-size: 11px; line-height: 1.35; font-weight: 600; vertical-align: middle; white-space: nowrap; background: var(--ui-accent-soft); color: var(--ui-accent); margin: 0; }
 .versionCatalog .versionBadge.ended, .versionCatalog .versionBadge.withdrawn, .versionStatusIdentity .versionBadge.ended, .versionStatusIdentity .versionBadge.withdrawn, .editorVersionContext .versionBadge.ended, .editorVersionContext .versionBadge.withdrawn { color: var(--ui-dropped); }
 .versionMuted { color: var(--ui-muted); font-size: 13px; line-height: 1.6; }
@@ -123,28 +111,50 @@
 .versionStatusName:focus-visible, .versionStatusIdentity [tabindex="0"]:focus-visible, .editorVersionContext [tabindex="0"]:focus-visible, .versionDeadline:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
 .versionDeadline { color: var(--ui-muted); font-size: 12px; line-height: 1.4; white-space: nowrap; border-radius: 3px; }
 .editorVersionContext { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin-left: 12px; vertical-align: middle; font-size: 12px; line-height: 1.4; font-weight: 400; }
-.sdTeamPanel { margin: 20px 0; }
-.sdTeamPanel .versionPanelHeading p { margin-bottom: 0; }
-.sdTeamLanes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 14px; }
-.sdTeamLanes > section { min-width: 0; padding: 10px; border: 1px solid var(--ui-border); border-radius: 8px; }
-.sdTeamLanes h3 { margin: 3px 12px 7px; font-size: 13px; color: var(--ui-muted); }
-.sdTeamLanes > section > p { margin: 6px 12px; }
-.sdTeamGraph { list-style: none; padding: 0; margin: 0; }
-.sdTeamGraph > li { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 13px; min-height: 53px; padding: 8px 12px; }
-.sdTeamGraph > li:not(.sdTeamNode-origin)::before { content: ''; position: absolute; inset: 0 auto 0 20px; width: 2px; background: var(--ui-border); }
-.sdTeamGraph > li:first-child::before { top: 50%; }
-.sdTeamGraph > li:last-child::before { bottom: 50%; }
-.sdTeamGraph > li.active { background: var(--ui-accent-soft); border-radius: 6px; }
-.sdTeamNodeDot { position: relative; width: 12px; height: 12px; margin: auto; border: 2px solid var(--ui-accent); border-radius: 50%; background: var(--color-element); }
-.sdTeamNode-team .sdTeamNodeDot { background: var(--ui-accent); }
-.sdTeamNode-pending .sdTeamNodeDot { border-style: dashed; }
-.sdTeamNode-origin .sdTeamNodeDot { border-radius: 3px; border-color: var(--ui-muted); }
-.sdTeamNodeInfo { min-width: 0; overflow-wrap: anywhere; }
-.sdTeamNodeInfo small, .sdTeamOriginals small, .sdTeamLink li small { display: block; margin-top: 4px; }
-.sdTeamNodeInfo .sdTeamNodeDates { display: flex; flex-wrap: wrap; gap: 3px 12px; color: var(--ui-muted); font-size: 12px; }
-.sdTeamEntryLinks { margin-top: 5px; font-size: 12px; color: var(--ui-muted); }
-.sdTeamEntryLinks summary { width: fit-content; cursor: pointer; }
-.sdTeamEntryLinks .versionActions { margin-top: 7px; }
+.releaseBrowserGraph { position: relative; --release-origin: var(--ui-accent); --release-team: var(--ui-revised); }
+.releaseGraphOverlay { position: absolute; inset: 0 auto 0 0; width: 48px; height: 100%; pointer-events: none; }
+.releaseGraphOverlay .origin, .releaseBranch.origin { color: var(--release-origin); }
+.releaseGraphOverlay .team, .releaseBranch.team { color: var(--release-team); }
+.releaseGraphOverlay path, .releaseGraphOverlay circle { stroke: currentColor; stroke-width: 2; }
+.releaseGraphOverlay path { fill: none; }
+.releaseGraphOverlay circle { fill: var(--color-element); }
+.releaseGraphOverlay circle.joined { fill: var(--release-team); stroke-width: 2.5; }
+.releaseGraphOverlay path.pending { stroke-dasharray: 4 4; }
+.releaseGraphOverlay circle.pending { stroke-dasharray: 3 2; }
+.releaseTable { table-layout: fixed; }
+.releaseBranchCol { width: 156px; }
+.releaseIconCol { width: 33px; }
+.releaseTimingCol { width: min(25%, 15rem); }
+.releaseToggleCol { width: 38px; }
+.releaseTable > thead th { padding: 7px 6px; }
+.releaseSummaryRow > td { padding: 7px 6px; overflow: visible; }
+.releaseTable .releaseGraphCell { padding-left: 49px; }
+.releaseBranch { display: inline-flex; align-items: center; gap: 5px; vertical-align: middle; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.releaseBranch svg { width: 15px; height: 15px; }
+.releaseName { overflow-wrap: anywhere; }
+.releaseTiming { color: var(--ui-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.releaseIconCell { text-align: center; }
+.releaseBranchState, .releaseVersionState { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; color: var(--ui-muted); }
+.releaseBranchState { color: var(--ui-accent); }
+.releaseBranchState svg, .releaseVersionState svg { width: 17px; height: 17px; }
+.versionPanel .releaseToggle { display: inline-grid; place-items: center; padding: 3px; height: 25px; width: 25px; background: transparent; border-color: transparent; color: var(--ui-muted); }
+.releaseToggle svg { width: 16px; height: 16px; }
+.releaseToggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.releaseToggle:hover, .releaseSummaryRow:focus-within .releaseToggle { color: var(--ui-accent); }
+.releaseDetailRow > td { padding: 14px 10px 18px 49px; }
+.versionCatalog table.releaseTable:not(#table) > tbody > .releaseDetailRow,
+.versionCatalog table.releaseTable:not(#table) > tbody > .releaseDetailRow:hover { background: var(--color-element); }
+.releaseDetailRow section + section { border-top: 1px solid var(--ui-border); padding-top: 12px; margin-top: 14px; }
+.releaseDetailRow .versionPanelHeading { margin-bottom: 10px; }
+.releaseDetailRow .versionPanelHeading h2, .releaseDetailRow h3 { font-size: 14px; }
+.releaseDetailRow h3 { margin: 0 0 8px; }
+.releaseMatchNote { margin: 0 0 14px; color: var(--ui-muted); }
+.releaseFacts { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 4px 14px; margin: 0 0 12px; }
+.releaseFacts dt { color: var(--ui-muted); }
+.releaseFacts dd { margin: 0; overflow-wrap: anywhere; }
+.releaseDetailRow .versionRowActions { margin: 8px 0 14px; }
+.releaseDetailRow .teamVersionTable { font-size: 12px; }
+.sdTeamOriginals small, .sdTeamLink li small { display: block; margin-top: 4px; }
 .sdTeamLink { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--ui-border); border-radius: 6px; font-size: 13px; }
 .sdTeamLink > span { align-self: center; }
 .sdTeamLocalProgress { display: inline-flex; align-items: center; gap: 8px; color: var(--ui-muted); }
@@ -156,5 +166,9 @@
 .sdTeamOriginals li > span { min-width: 0; overflow-wrap: anywhere; }
 .sdTeamOriginals li button { flex: none; }
 @media (max-width: 1050px) { .versionChooserColumns { grid-template-columns: minmax(0, 1fr); } .versionCatalog { padding: 18px; } .versionCatalogHeader, .versionPanelHeading { flex-wrap: wrap; } }
-@media (max-width: 1400px) { .versionSecondaryActions { display: none; } .versionActionMenu { display: block; } .versionRowActions { align-items: flex-start; min-width: 0; } }
-@media (max-width: 800px) { .sdTeamLanes { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 720px) {
+  .releaseBranchCol { width: 136px; }
+  .releaseIconCol { width: 25px; }
+  .releaseBranch { white-space: normal; }
+  .releaseIconCell { padding-left: 2px; padding-right: 2px; }
+}

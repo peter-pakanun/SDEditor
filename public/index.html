@@ -369,72 +369,20 @@
         <div class="versionActions"><button v-if="cloudCanAccessAllLanguages && managedOnlineAvailable" class="primaryAction" @click="ctOpenUpload()" :disabled="managedVersionBusy || ctUploading || !!managedNextVersionBlockedReason" v-tooltip="managedNextVersionBlockedReason">Upload next version</button><button @click="openSettings()">Settings</button><span v-if="browserWorkTooltip" class="browserWorkStatus" role="img" :aria-label="browserWorkTooltip" v-tooltip="browserWorkTooltip"><span class="browserWorkSpinner" aria-hidden="true"></span></span></div>
       </header>
       <app-notice tone="error" v-if="managedVisibleError" class="versionError" role="alert">{{ managedVisibleError }}</app-notice>
-      <section v-if="sdTeamBranchVisible" class="versionPanel sdTeamPanel" aria-labelledby="sdTeamTitle">
-        <header class="versionPanelHeading">
-          <div><h2 id="sdTeamTitle">StatDescription · {{ sdTeamScope.language }}</h2><p>Team versions</p></div>
-          <div class="versionActions">
-            <button v-if="sdTeamWorkingNode" class="primaryAction" @click="sdTeamOpenVersion(sdTeamWorkingNode)" :disabled="sdTeamBusy || managedVersionBusy">Open working version</button>
-            <button :class="{ primaryAction: !sdTeamWorkingNode }" @click="$refs.sdTeamZipFile.click()" :disabled="sdTeamBusy || managedVersionBusy">Import next ZIP</button>
-            <input ref="sdTeamZipFile" type="file" accept=".zip,application/zip" hidden @change="sdTeamImportSelected">
-          </div>
-        </header>
-        <app-notice v-if="sdTeamActionError || sdTeamSyncError || sdTeamCatalogError || sdTeamReconcileError" tone="error" class="versionError" role="alert">{{ [sdTeamActionError, sdTeamSyncError, sdTeamCatalogError, sdTeamReconcileError].filter(Boolean).join('\n') }}</app-notice>
-        <div v-if="sdTeamGraphRows.length" class="sdTeamLanes" aria-label="Team and Origin source history"><section v-for="lane in sdTeamGraphLanes" :key="lane.title" :aria-label="lane.title">
-        <h3>{{ lane.title }}</h3>
-        <ol v-if="lane.nodes.length" class="sdTeamGraph">
-          <li v-for="node in lane.nodes" :key="node.id" :class="['sdTeamNode-' + node.type, {active:sdTeamNodeActive(node)}]">
-            <span class="sdTeamNodeDot" aria-hidden="true"></span>
-            <div class="sdTeamNodeInfo">
-              <div class="versionNameLine"><strong>{{ sdTeamNodeName(node) }}</strong><span v-if="node.type === 'pending'" class="versionBadge">{{ sdTeamDuplicateVersion?.baselineId === node.baselineId ? 'On this device · team sync blocked' : 'On this device · awaiting team sync' }}</span><span v-else-if="node.id === sdTeamBranch?.head?.id" class="versionBadge">Team head</span></div>
-              <small class="versionHash" :title="node.zipHash">{{ node.zipHash?.slice(0, 16) }}<template v-if="sdTeamNodeParent(node)"> · From {{ sdTeamNodeParent(node) }}</template><template v-if="sdTeamNodeActive(node)"> · Open here</template></small>
-              <small v-if="node.type !== 'origin' && (node.createdAt || node.lastEditedAt)" class="sdTeamNodeDates"><span v-for="date in sdTeamNodeDates(node)" :key="date.label">{{ date.label }} <time :datetime="date.instant">{{ managedFormatDate(date.instant) }}</time></span></small>
-              <details v-if="sdTeamEntryLink(node)?.linked || sdTeamEntryLink(node)?.choices?.length" class="sdTeamEntryLinks">
-                <summary>{{ sdTeamEntryLink(node).linked ? 'Origin link · ' + sdTeamEntryLink(node).linked.name : sdTeamEntryLink(node).requiresChoice ? 'Choose an Origin workspace' : 'Origin link is detached' }}</summary>
-                <div class="versionActions">
-                  <button v-if="sdTeamEntryLink(node).linked" @click="sdTeamOpenVersion(sdTeamEntryLink(node).linked)" :disabled="sdTeamBusy || managedVersionBusy">Open linked Origin</button>
-                  <button v-if="sdTeamEntryLink(node).linked && !sdTeamEntryLink(node).linked.sharedRoom && !sdTeamEntryLink(node).linked.ended" @click="sdTeamReconcile(undefined, false, node.id)" :disabled="sdTeamBusy || sdTeamReconcileBusy || !managedOnlineAvailable">Reconcile Saved work</button>
-                  <button v-if="sdTeamEntryLink(node).linked && !sdTeamEntryLink(node).linked.sharedRoom" @click="sdTeamLinkAction(node, 'detach')" :disabled="sdTeamBusy || !managedOnlineAvailable">Detach Origin</button>
-                  <button v-for="choice in sdTeamEntryLink(node).choices?.filter(item=>item.groupId!==sdTeamEntryLink(node).linked?.groupId)" :key="choice.groupId" @click="sdTeamLinkAction(node, 'link', choice.groupId)" :disabled="sdTeamBusy || !managedOnlineAvailable">Link {{ choice.name }}</button>
-                </div>
-              </details>
-            </div>
-            <button type="button" @click="sdTeamOpenVersion(node)" :disabled="sdTeamBusy || managedVersionBusy">Open</button>
-          </li>
-        </ol>
-        <p v-else class="versionMuted">{{ lane.title === 'Origin' ? 'No published source for this team.' : 'No team advance yet.' }}</p>
-        </section></div>
-        <p v-else class="versionMuted">Import a StatDescriptions ZIP to start this team’s source history.</p>
-        <div v-if="sdTeamSyncConflict || sdTeamKeepingLocal" class="versionActions sdTeamLink">
-          <button type="button" @click="sdTeamKeepLocal" :disabled="sdTeamBusy">Keep queued versions on this device</button>
-          <button v-if="sdTeamDuplicateVersion" type="button" @click="sdTeamOpenVersion(sdTeamDuplicateVersion)" :disabled="sdTeamBusy || managedVersionBusy">Open existing {{ sdTeamNodeName(sdTeamDuplicateVersion) }}</button>
-          <button v-if="sdTeamSharedNode" type="button" @click="sdTeamOpenVersion(sdTeamSharedNode)" :disabled="sdTeamBusy">{{ sdTeamBranch.head ? 'Open team head' : 'Open shared Origin' }}</button>
-          <span v-if="sdTeamKeepingLocal" class="sdTeamLocalProgress" role="status"><span class="browserWorkSpinner" aria-hidden="true"></span>Keeping queued versions on this device…</span>
-        </div>
-        <p v-if="sdTeamBranch?.originAhead" class="versionMuted">Origin has a newer version. The team can continue from its current source.</p>
-        <div v-if="sdTeamReconcileResult" class="sdTeamLink" aria-live="polite">
-          <span v-if="sdTeamReconcileResult.copied">{{ sdTeamReconcileResult.copied }} Saved files reconciled.</span>
-          <span v-else-if="!sdTeamReconcileResult.conflicts.length">Saved work checked.</span>
-          <details v-if="sdTeamReconcileResult.conflicts.length"><summary>{{ sdTeamReconcileResult.conflicts.length }} files need review</summary><ul><li v-for="file in sdTeamReconcileResult.conflicts" :key="file.filepath">{{ file.filepath }}<small v-if="file.reason">{{ file.reason }}</small><div class="versionActions"><button v-if="sdTeamReconcileResult.entry" @click="sdTeamOpenVersion(sdTeamReconcileResult.entry,file.filepath)" :disabled="sdTeamBusy">Open team file</button><button v-if="sdTeamReconcileResult.linked" @click="sdTeamOpenVersion(sdTeamReconcileResult.linked,file.filepath)" :disabled="sdTeamBusy">Open Origin file</button></div></li></ul></details>
-          <button v-if="sdTeamReconcileResult.nextCursor" @click="sdTeamReconcile(sdTeamReconcileResult.nextCursor,false,sdTeamReconcileResult.entry?.id)" :disabled="sdTeamBusy || sdTeamReconcileBusy">Check more files</button>
-        </div>
-        <details v-if="sdTeamSharedOriginalsVisible" class="versionOfflineDisclosure" @toggle="$event.target.open && sdTeamLoadOriginals()">
-          <summary>Shared original ZIPs</summary>
-          <div class="versionOfflineDisclosureBody sdTeamOriginals">
-            <app-notice v-if="sdTeamOriginalsError" tone="error" role="alert">{{ sdTeamOriginalsError }}</app-notice>
-            <p v-if="sdTeamOriginalsLoaded && !sdTeamOriginals.length" class="versionMuted">No shared originals are available for this game.</p>
-            <ul v-if="sdTeamOriginals.length"><li v-for="original in sdTeamOriginals" :key="original.zipHash"><span><strong>{{ original.releaseName || original.filename || 'StatDescriptions.zip' }}</strong><small class="versionHash" :title="original.zipHash">{{ original.zipHash.slice(0, 16) }} · {{ sdTeamOriginalDetails(original) }}</small></span><button type="button" @click="sdTeamImportNext(null, original)" :disabled="sdTeamBusy || managedVersionBusy || original.zipHash === sdTeamWorkingNode?.zipHash">Import from shared ZIP</button></li></ul>
-            <button v-if="sdTeamOriginalsCursor !== null" @click="sdTeamLoadOriginals(true)" :disabled="sdTeamOriginalsBusy">Show more originals</button>
-          </div>
-        </details>
-        <details v-if="sdTeamEarlierLocalVersions.length" class="versionOfflineDisclosure">
-          <summary>Earlier workspace versions</summary>
-          <div class="versionOfflineDisclosureBody sdTeamOriginals"><ul><li v-for="version in sdTeamEarlierLocalVersions" :key="version.sourceHash"><span><strong>{{ version.name || 'StatDescriptions.zip' }}</strong><small class="versionHash" :title="version.sourceHash">{{ version.sourceHash.slice(0, 16) }}</small></span><div class="versionActions"><button type="button" @click="sdTeamOpenVersion({baselineId:version.sourceHash})" :disabled="sdTeamBusy || managedVersionBusy">Open</button><button type="button" @click="sdTeamUseLocalVersion(version)" :disabled="sdTeamBusy || managedVersionBusy">Use as team source</button></div></li></ul></div>
-        </details>
-        <div v-if="sdTeamRestoreSource" class="sdTeamLink"><label>Choose the original ZIP for {{ sdTeamRestoreSource.version.name || sdTeamRestoreSource.version.sourceHash.slice(0, 16) }} <input type="file" accept=".zip,application/zip" @change="sdTeamRestoreOriginalSelected" :disabled="sdTeamBusy"></label><button type="button" @click="sdTeamRestoreSource = null">Cancel</button></div>
-      </section>
       <div class="versionChooserColumns">
-        <section class="versionPanel onlineVersions" :aria-label="sdTeamBranchVisible ? 'Origin versions' : 'Online versions'">
-          <header class="versionPanelHeading"><h2>{{ sdTeamBranchVisible ? 'Origin' : 'Online' }}</h2><label v-if="managedManagerAccess"><input type="checkbox" v-model="managedShowWithdrawn"> Show withdrawn</label></header>
+        <section class="versionPanel onlineVersions" aria-labelledby="releaseBrowserTitle">
+          <header class="versionPanelHeading">
+            <h2 id="releaseBrowserTitle">{{ sdTeamBranchVisible ? 'Versions · ' + sdTeamScope.language : 'Online versions' }}</h2>
+            <div class="versionActions">
+              <label v-if="managedManagerAccess"><input type="checkbox" v-model="managedShowWithdrawn"> Show withdrawn</label>
+              <template v-if="sdTeamBranchVisible">
+                <button v-if="sdTeamWorkingNode" class="primaryAction" @click="sdTeamOpenVersion(sdTeamWorkingNode)" :disabled="sdTeamBusy || managedVersionBusy">Open working version</button>
+                <button :class="{ primaryAction: !sdTeamWorkingNode }" @click="$refs.sdTeamZipFile.click()" :disabled="sdTeamBusy || managedVersionBusy">Import next ZIP</button>
+                <input ref="sdTeamZipFile" type="file" accept=".zip,application/zip" hidden @change="sdTeamImportSelected">
+              </template>
+            </div>
+          </header>
+          <app-notice v-if="sdTeamBranchVisible && (sdTeamActionError || sdTeamSyncError || sdTeamCatalogError || sdTeamReconcileError)" tone="error" class="versionError" role="alert">{{ [sdTeamActionError, sdTeamSyncError, sdTeamCatalogError, sdTeamReconcileError].filter(Boolean).join('\n') }}</app-notice>
           <template v-if="!cloudSignedIn">
             <p class="versionMuted">Sign in to select manager-published versions. Your offline workspace remains available.</p>
             <button class="primaryAction" @click="cloudLogin" :disabled="cloudBusy">Sign in with Google</button>
@@ -449,37 +397,126 @@
               <button v-if="request.payload.kind !== 'promotion'" @click="ctCancelPublication(request)" :disabled="managedVersionBusy || ctUploading || !managedOnlineAvailable">Cancel publication</button>
             </article>
           </div>
-          <div v-if="managedVisibleVersions.length" class="versionTableScroll">
-            <table class="versionTable onlineVersionTable"><thead><tr><th>Version</th><th>Import deadline</th><th>Created</th><th>Actions</th></tr></thead>
-              <tbody><tr v-for="version in managedVisibleVersions" :key="version.id" :data-version-id="version.id" :class="{ selected: selectedManagedVersionId === version.id }" @click="managedSelectVersionRow(version, $event)" @dblclick="managedOpenVersionRow(version, $event)">
-                <td><span class="versionNameLine"><a v-if="managedSingleLanguageAccess" class="versionEditorLink" href="#table" @click.prevent.stop="managedSelectVersionDetails(version.id)" @dblclick.stop :aria-disabled="managedVersionBusy ? 'true' : undefined"><strong>{{ version.name }}</strong></a><button v-else class="versionSelect" @click.stop="managedSelectVersionDetails(version.id)" @dblclick.stop><strong>{{ version.name }}</strong></button><span v-if="version.isHead" class="versionBadge">HEAD</span><span v-if="version.status === 'draft'" class="versionBadge">Draft</span><span v-else-if="managedPromotionCandidate(version)" class="versionBadge">Awaiting promotion</span><span v-if="managedVersionEnded(version)" class="versionBadge ended">Ended</span><span v-if="version.status === 'withdrawn'" class="versionBadge withdrawn">Withdrawn</span></span><small>{{ version.status === 'draft' ? 'Add and publish complete assignments' : managedCached(version) ? 'Available in this browser' : 'Download when selected' }}</small></td>
-                <td><time tabindex="0" :datetime="version.deadlineAt" v-tooltip="managedDeadlineTooltip(version.deadlineAt)" :aria-label="managedDeadlineTooltip(version.deadlineAt)">{{ managedReminder(version.deadlineAt) }}</time></td>
-                <td><time tabindex="0" :datetime="version.createdAt" v-tooltip="managedTimestampTooltip(version.createdAt)" :aria-label="managedTimestampTooltip(version.createdAt)">{{ new Date(version.createdAt).toLocaleDateString() }}</time></td>
-                <td><div class="versionRowActions" @click.stop @dblclick.stop>
-                  <button v-if="managedSingleLanguageAccess" class="primaryAction" @click="managedOpenVersion(version)" :disabled="managedVersionBusy">Open editor</button>
-                  <div class="versionSecondaryActions">
-                    <button v-if="version.zipHash" @click="managedDownloadOriginal(version)" :disabled="!managedOnlineAvailable">Download original ZIP</button>
-                    <button v-if="cloudCanAccessAllLanguages && managedPromotionCandidate(version)" @click="managedPromote(version)" :disabled="managedVersionBusy || !!managedPromotionBlockedReason(version)" v-tooltip="managedPromotionBlockedReason(version)">Promote</button>
-                    <button v-if="cloudCanAccessAllLanguages" @click="openManagedMetadata(version)" :disabled="managedVersionBusy || !managedOnlineAvailable">Edit name/deadline</button>
-                    <button v-if="cloudCanAccessAllLanguages && version.status !== 'withdrawn'" @click="managedWithdraw(version)" :disabled="managedVersionBusy || !managedOnlineAvailable || managedVersionIsHead(version)" v-tooltip="managedVersionIsHead(version) ? 'HEAD cannot be withdrawn. Publish a newer version first.' : ''">Withdraw</button>
-                    <button v-if="cloudCanAccessAllLanguages && version.status === 'withdrawn'" @click="managedRestore(version)" :disabled="managedVersionBusy || !managedOnlineAvailable">Restore entry</button>
-                  </div>
-                  <details class="versionActionMenu" @toggle="managedVersionMenuToggle($event)" @keydown.esc.stop.prevent="$event.currentTarget.open = false; $event.currentTarget.querySelector('summary').focus()">
-                    <summary :aria-label="'Actions for ' + version.name" :aria-disabled="managedVersionBusy ? 'true' : undefined" @click="managedVersionBusy && $event.preventDefault()">Actions</summary>
-                    <div class="versionActionMenuItems">
-                      <button v-if="version.zipHash" @click="managedDownloadOriginal(version)" :disabled="!managedOnlineAvailable">Download original ZIP</button>
-                      <button v-if="cloudCanAccessAllLanguages && managedPromotionCandidate(version)" @click="managedPromote(version)" :disabled="managedVersionBusy || !!managedPromotionBlockedReason(version)" v-tooltip="managedPromotionBlockedReason(version)">Promote</button>
-                    <button v-if="cloudCanAccessAllLanguages" @click="openManagedMetadata(version)" :disabled="managedVersionBusy || !managedOnlineAvailable">Edit name/deadline</button>
-                      <button v-if="cloudCanAccessAllLanguages && version.status !== 'withdrawn'" @click="managedWithdraw(version)" :disabled="managedVersionBusy || !managedOnlineAvailable || managedVersionIsHead(version)" v-tooltip="managedVersionIsHead(version) ? 'HEAD cannot be withdrawn. Publish a newer version first.' : ''">Withdraw</button>
-                      <button v-if="cloudCanAccessAllLanguages && version.status === 'withdrawn'" @click="managedRestore(version)" :disabled="managedVersionBusy || !managedOnlineAvailable">Restore entry</button>
+          <div v-if="releaseRows.length" class="releaseBrowserGraph" ref="releaseGraph" v-release-graph>
+            <svg class="releaseGraphOverlay" aria-hidden="true" focusable="false">
+              <path v-for="path in releaseGeometry.paths" :key="path.key" :d="path.d" :class="[path.kind, { pending: path.pending }]" :data-release-edge="path.key" :data-kind="path.kind" :data-pending="path.pending || undefined"></path>
+              <circle v-for="dot in releaseGeometry.dots" :key="dot.key" :cx="dot.x" :cy="dot.y" :r="dot.joined ? 5.5 : 4" :class="[dot.kind, { joined: dot.joined, pending: dot.pending }]" :data-release-node="dot.key" :data-kind="dot.kind" :data-joined="dot.joined || undefined" :data-pending="dot.pending || undefined"></circle>
+            </svg>
+            <table class="versionTable onlineVersionTable releaseTable" aria-label="Version history">
+              <colgroup><col class="releaseBranchCol"><col class="releaseIconCol"><col><col class="releaseTimingCol"><col class="releaseIconCol"><col class="releaseToggleCol"></colgroup>
+              <thead><tr>
+                <th scope="col" class="releaseGraphCell">Branch</th><th scope="col"><span class="srOnly">Branch state</span></th>
+                <th scope="col">Version</th><th scope="col">{{ sdTeamBranchVisible ? 'Deadline / activity' : 'Import deadline' }}</th>
+                <th scope="col"><span class="srOnly">Version state</span></th><th scope="col"><span class="srOnly">Details</span></th>
+              </tr></thead>
+              <tbody><template v-for="row in releaseRows" :key="row.key">
+                <tr class="releaseSummaryRow" :data-release-key="row.key" :data-version-id="row.origin?.id" :data-team-id="row.team?.id"
+                    :data-lane="row.origin ? 'origin' : 'team'" :data-joined="row.origin && row.team ? true : undefined" :data-pending="row.team?.type === 'pending' || undefined"
+                    :class="{ selected: releaseExpandedKey === row.key }" @click="releaseToggle(row)">
+                  <td class="releaseGraphCell"><span data-release-anchor class="releaseBranch" :class="row.origin ? 'origin' : 'team'"><release-icon :name="row.origin && row.team ? 'git-merge' : 'git-branch'"></release-icon>{{ row.origin && row.team ? 'Origin + Team' : row.origin ? 'Origin' : 'Team' }}</span></td>
+                  <td class="releaseIconCell"><span v-if="releaseDisplay[row.key].branchState" class="releaseBranchState" tabindex="0" role="img" v-tooltip="releaseDisplay[row.key].branchState.label" :aria-label="releaseDisplay[row.key].branchState.label"><release-icon :name="releaseDisplay[row.key].branchState.icon"></release-icon></span></td>
+                  <td class="releaseName"><strong>{{ releaseDisplay[row.key].name }}</strong></td>
+                  <td class="releaseTiming"><time v-if="releaseDisplay[row.key].timing?.instant" :datetime="releaseDisplay[row.key].timing.instant" tabindex="0" v-tooltip="releaseDisplay[row.key].timing.title" :aria-label="releaseDisplay[row.key].timing.title">{{ releaseDisplay[row.key].timing.text }}</time><span v-else-if="releaseDisplay[row.key].timing" v-tooltip="releaseDisplay[row.key].timing.title">{{ releaseDisplay[row.key].timing.text }}</span><span v-else>—</span></td>
+                  <td class="releaseIconCell"><span v-if="releaseDisplay[row.key].versionState" class="releaseVersionState" tabindex="0" role="img" v-tooltip="releaseDisplay[row.key].versionState.label" :aria-label="releaseDisplay[row.key].versionState.label"><release-icon :name="releaseDisplay[row.key].versionState.icon"></release-icon></span></td>
+                  <td class="releaseIconCell"><button type="button" class="releaseToggle" :disabled="releaseToggleBusy" :aria-label="(releaseExpandedKey === row.key ? 'Collapse ' : 'Expand ') + releaseDisplay[row.key].name" :aria-expanded="releaseExpandedKey === row.key" :aria-controls="'release-detail-' + row.key" @click.stop="releaseToggle(row)"><release-icon name="chevron-down"></release-icon></button></td>
+                </tr>
+                <tr v-if="releaseExpandedKey === row.key" :id="'release-detail-' + row.key" class="releaseDetailRow"><td colspan="6">
+                  <p v-if="row.team && row.originAssignment" class="releaseMatchNote">{{ row.originAssignment.sharedRoom ? 'Origin and Team share this source ZIP and translation workspace.' : 'Origin and Team use the same source ZIP. Their translations are stored in separate workspaces.' }}</p>
+                  <section v-if="row.origin && !row.originAssignmentOnly && row.origin.id === managedSelectedVersion?.id" class="versionDetails" aria-label="Selected version">
+                    <header class="versionPanelHeading selectedVersionHeader"><h2 class="versionTitleLine">{{ row.team ? 'Origin · ' + row.origin.name : row.origin.name }} <span v-if="managedVersionIsHead(row.origin)" class="versionBadge">HEAD</span></h2><button v-if="managedManagerAccess" @click="ctOpenUpload(managedSelectedVersion)" :disabled="ctUploading">Add content group</button></header>
+                    <dl class="releaseFacts">
+                      <template v-if="row.origin.createdAt"><dt>Created</dt><dd><time :datetime="row.origin.createdAt">{{ managedFormatDate(row.origin.createdAt) }}</time></dd></template>
+                      <template v-if="row.origin.deadlineAt"><dt>Import deadline</dt><dd><time :datetime="row.origin.deadlineAt">{{ managedFormatDeadline(row.origin.deadlineAt) }}</time></dd></template>
+                      <template v-if="row.origin.zipHash || row.originAssignment?.zipHash"><dt>ZIP SHA-256</dt><dd class="versionHash">{{ row.origin.zipHash || row.originAssignment.zipHash }}</dd></template>
+                      <dt>Availability</dt><dd>{{ row.origin.status === 'draft' ? 'Add and publish complete assignments' : managedCached(row.origin) ? 'Available in this browser' : 'Download when selected' }}</dd>
+                    </dl>
+                    <div class="versionRowActions">
+                      <template v-if="row.team && row.originAssignment"><button type="button" class="primaryAction" @click="sdTeamOpenVersion(row.originAssignment)" :disabled="sdTeamBusy || managedVersionBusy">Open Origin workspace</button><span v-if="sdTeamNodeActive(row.originAssignment)" class="versionMuted">Open here</span></template>
+                      <button v-else-if="managedSingleLanguageAccess" class="primaryAction" @click="managedOpenVersion(row.origin)" :disabled="managedVersionBusy">Open editor</button>
+                      <button v-if="row.origin.zipHash" @click="managedDownloadOriginal(row.origin)" :disabled="!managedOnlineAvailable">Download original ZIP</button>
+                      <button v-if="cloudCanAccessAllLanguages && managedPromotionCandidate(row.origin)" @click="managedPromote(row.origin)" :disabled="managedVersionBusy || !!managedPromotionBlockedReason(row.origin)" v-tooltip="managedPromotionBlockedReason(row.origin)">Promote</button>
+                      <button v-if="cloudCanAccessAllLanguages" @click="openManagedMetadata(row.origin)" :disabled="managedVersionBusy || !managedOnlineAvailable">Edit name/deadline</button>
+                      <button v-if="cloudCanAccessAllLanguages && row.origin.status !== 'withdrawn'" @click="managedWithdraw(row.origin)" :disabled="managedVersionBusy || !managedOnlineAvailable || managedVersionIsHead(row.origin)" v-tooltip="managedVersionIsHead(row.origin) ? 'HEAD cannot be withdrawn. Publish a newer version first.' : ''">Withdraw</button>
+                      <button v-if="cloudCanAccessAllLanguages && row.origin.status === 'withdrawn'" @click="managedRestore(row.origin)" :disabled="managedVersionBusy || !managedOnlineAvailable">Restore entry</button>
                     </div>
-                  </details>
-                </div></td>
-              </tr></tbody>
+                    <app-notice tone="error" v-if="ctError" class="versionError" role="alert">{{ ctError }}</app-notice>
+                    <app-notice tone="info" v-if="managedSelectedVersion.status === 'withdrawn'" class="versionNotice">This version was withdrawn. Its work and history remain available for reference and recovery.</app-notice>
+                    <div v-if="ctAssignmentRows.length" class="versionTableScroll"><table class="versionTable teamVersionTable contentGroupTeamTable"><thead><tr><th scope="col" :aria-sort="managedTeamSort === 'language' ? (managedTeamSortDir === 'asc' ? 'ascending' : 'descending') : 'none'"><button class="tableSort" @click="managedSortTeams('language')">Assignment <span aria-hidden="true">{{ managedTeamSort === 'language' ? managedTeamSortIcon : '' }}</span></button></th><th scope="col" :aria-sort="managedTeamSort === 'progress' ? (managedTeamSortDir === 'asc' ? 'ascending' : 'descending') : 'none'"><button class="tableSort" @click="managedSortTeams('progress')">Progress <span aria-hidden="true">{{ managedTeamSort === 'progress' ? managedTeamSortIcon : '' }}</span></button></th><th scope="col">Online</th><th scope="col">Actions</th></tr></thead><tbody>
+                      <tr v-for="row in ctAssignmentRows" :key="row.key" class="ctGroupTeam" :data-content-group="row.group?.id" :data-language="row.team.language" @dblclick="row.legacy ? managedOpenTeam(managedSelectedVersion,row.team,$event) : !ctBusy && !managedRowActionTarget($event) && ctOpenGroup(managedSelectedVersion,row.group,row.team.language)">
+                        <td><span class="versionNameLine"><a class="teamEditorLink" href="#table" @click.prevent.stop="row.legacy ? managedOpenTeam(managedSelectedVersion,row.team) : !ctBusy && ctOpenGroup(managedSelectedVersion,row.group,row.team.language)" @dblclick.stop :aria-disabled="(row.legacy ? managedVersionBusy : ctBusy) ? 'true' : undefined" v-tooltip="row.group?.assets?.map(asset => asset.filename).filter(Boolean).join('\n')"><strong>{{ row.label }}</strong></a><span v-if="row.team.ended" class="versionBadge ended">Ended</span></span><small>{{ row.team.counts?.loaded ?? 0 }} {{ row.contentMode === 'clienttext' ? 'IDs' : 'files' }}</small><small v-if="row.team.changesAfterCollection" class="versionDropped">Changes since collection</small></td>
+                        <td><div class="versionProgress" :class="{ empty: !ctAssignmentProgress(row).total }" tabindex="0" role="meter" v-tooltip="ctAssignmentProgressTooltip(row)" :aria-label="ctAssignmentProgressTooltip(row)" :aria-valuenow="ctAssignmentProgress(row).saved" :aria-valuemax="Math.max(1,ctAssignmentProgress(row).total)" aria-valuemin="0">
+                          <div class="versionProgressSummary"><strong>{{ ctAssignmentProgress(row).total ? ctAssignmentProgress(row).saved + ' / ' + ctAssignmentProgress(row).total : '—' }}</strong><span v-if="ctAssignmentProgress(row).total">{{ ctAssignmentProgress(row).percent }}%</span></div>
+                          <div class="versionProgressTrack" aria-hidden="true"><span class="saved" :style="{ width: ctAssignmentProgress(row).savedWidth }"></span><span class="revised" :style="{ width: ctAssignmentProgress(row).revisedWidth }"></span><span class="missing" :style="{ width: ctAssignmentProgress(row).missingWidth }"></span><span v-if="row.contentMode === 'clienttext'" class="outdated" :style="{ width: ctAssignmentProgress(row).outdatedWidth }"></span></div>
+                        </div></td>
+                        <td><div class="versionPresence"><span v-for="peer in (row.team.presence || [])" :key="peer.sessionId || peer.id" class="collaborationAvatar" :class="{ away: peer.away }" :style="{ '--collaboration-color': collaborationPeerColor(peer) }" role="img" tabindex="0" :aria-label="collaborationParticipantLabel(peer)" v-tooltip="collaborationParticipantLabel(peer)"><span class="collaborationAvatarFace" aria-hidden="true">{{ collaborationParticipantInitials(peer) }}</span></span><small v-if="!row.team.presence?.length">—</small></div></td>
+                        <td><div class="versionTeamActions" @click.stop @dblclick.stop>
+                          <template v-if="row.legacy"><button :class="{ primaryAction: managedSingleLanguageAccess }" @click="managedOpenTeam(managedSelectedVersion,row.team)" :disabled="managedVersionBusy">Open editor</button><template v-if="cloudCanAccessAllLanguages"><button @click="managedCollect(row.team,false)" :disabled="managedVersionBusy || !managedOnlineAvailable || !row.team.counts.saved" v-tooltip="'Download server-accepted Saved work without ending this team’s translation window.'">Download</button><button @click="managedCollect(row.team)" :disabled="managedVersionBusy || !managedOnlineAvailable">{{ row.team.ended ? 'Recollect' : row.team.counts.saved ? 'Download and end' : 'Mark ended — no saved files' }}</button><button v-if="row.team.latestCollection?.downloadReady" @click="managedDownloadCollection(row.team)" :disabled="!managedOnlineAvailable">Download collection</button><select v-if="row.team.collections?.filter(c => c.downloadReady).length > 1" aria-label="Download previous snapshot" @change="managedDownloadPrevious(row.team,$event)" :disabled="!managedOnlineAvailable"><option value="">Previous snapshots…</option><option v-for="collection in row.team.collections.filter(c => c.downloadReady)" :key="collection.id" :value="collection.id">{{ collection.kind === 'download_only' ? 'Download snapshot' : 'Collection' }} {{ collection.sequence }} · {{ managedFormatDate(collection.createdAt) }}</option></select><button v-if="row.team.ended" @click="managedReopen(row.team)" :disabled="managedVersionBusy || !managedOnlineAvailable">Reopen</button></template></template>
+                          <template v-else><button :class="{ primaryAction: managedSingleLanguageAccess }" @click="ctOpenGroup(managedSelectedVersion,row.group,row.team.language)" :disabled="ctBusy">Open editor</button><template v-if="managedManagerAccess"><button @click="ctCollect(managedSelectedVersion,row.group,row.team,false)" :disabled="ctBusy">Download</button><button @click="ctCollect(managedSelectedVersion,row.group,row.team,true)" :disabled="ctBusy">Download and end</button><select v-if="row.team.collections?.length" aria-label="Previous snapshots" @change="ctDownloadSnapshot(managedSelectedVersion,row.group,row.team,$event)" :disabled="ctBusy"><option value="">Previous snapshots…</option><option v-for="collection in row.team.collections" :key="collection.id" :value="collection.id">{{ collection.endWindow ? 'Collection' : 'Download' }} {{ collection.sequence }} · {{ managedFormatDate(collection.createdAt) }}</option></select><button v-if="row.team.ended" @click="ctReopen(managedSelectedVersion,row.group,row.team)" :disabled="ctBusy">Reopen</button></template><button v-if="row.team.recoveries?.length" @click="managedShowRecoveries({...row.team,contentGroup:row.group})">Preserved copies ({{ row.team.recoveries.length }})</button></template>
+                        </div></td>
+                      </tr></tbody></table></div>
+                    <p v-else-if="managedDetailsLoading && !managedDetailsLoaded" class="versionLoading versionMuted" role="status"><span class="browserWorkSpinner" aria-hidden="true"></span> Loading team details…</p>
+                    <p v-else-if="managedDetailsLoaded" class="versionMuted">No assignments are available for this version.</p>
+                  </section>
+                  <section v-if="row.originAssignment && (!row.team || row.originAssignmentOnly)" class="releaseOriginAssignment" aria-label="Origin workspace">
+                    <h3 v-if="row.originAssignmentOnly && row.team">Origin · {{ row.originAssignment.name }}</h3>
+                    <dl v-if="row.originAssignmentOnly" class="releaseFacts"><template v-if="row.originAssignment.zipHash"><dt>ZIP SHA-256</dt><dd class="versionHash">{{ row.originAssignment.zipHash }}</dd></template><template v-if="row.originAssignment.baselineId"><dt>Source</dt><dd class="versionHash">{{ row.originAssignment.baselineId }}</dd></template></dl>
+                    <div class="versionActions"><button type="button" @click="sdTeamOpenVersion(row.originAssignment)" :disabled="sdTeamBusy || managedVersionBusy">Open Origin workspace</button><span v-if="sdTeamNodeActive(row.originAssignment)" class="versionMuted">Open here</span></div>
+                  </section>
+                  <section v-if="row.team" class="releaseTeamDetails" aria-label="Team version details">
+                    <h3 v-if="row.origin">Team · {{ sdTeamNodeName(row.team) }}</h3>
+                    <dl class="releaseFacts">
+                      <template v-if="releaseTeamParentName(row)"><dt>From</dt><dd>{{ releaseTeamParentName(row) }}</dd></template>
+                      <template v-for="date in sdTeamNodeDates(row.team)" :key="date.label"><dt>{{ date.label }}</dt><dd><time :datetime="date.instant">{{ managedFormatDate(date.instant) }}</time></dd></template>
+                      <template v-if="row.team.zipHash"><dt>ZIP SHA-256</dt><dd class="versionHash">{{ row.team.zipHash }}</dd></template>
+                      <template v-if="row.team.type === 'pending'"><dt>Team sync</dt><dd>{{ releaseDisplay[row.key].versionState.label }}</dd></template>
+                      <template v-if="sdTeamNodeActive(row.team)"><dt>Workspace</dt><dd>Open here</dd></template>
+                      <template v-if="sdTeamEntryLink(row.team)?.linked || sdTeamEntryLink(row.team)?.choices?.length"><dt>Origin link</dt><dd>{{ sdTeamEntryLink(row.team).linked?.name || (sdTeamEntryLink(row.team).requiresChoice ? 'Choose an Origin workspace' : 'Detached') }}</dd></template>
+                    </dl>
+                    <div class="versionActions">
+                      <button type="button" class="primaryAction" @click="sdTeamOpenVersion(row.team)" :disabled="sdTeamBusy || managedVersionBusy">Open Team workspace</button>
+                      <template v-if="sdTeamEntryLink(row.team)">
+                        <button v-if="sdTeamEntryLink(row.team).linked && (!row.originAssignment || sdTeamEntryLink(row.team).linked.groupId !== row.originAssignment.groupId)" @click="sdTeamOpenVersion(sdTeamEntryLink(row.team).linked)" :disabled="sdTeamBusy || managedVersionBusy">Open linked Origin</button>
+                        <button v-if="sdTeamEntryLink(row.team).linked && !sdTeamEntryLink(row.team).linked.sharedRoom && !sdTeamEntryLink(row.team).linked.ended" @click="sdTeamReconcile(undefined, false, row.team.id)" :disabled="sdTeamBusy || sdTeamReconcileBusy || !managedOnlineAvailable">Reconcile Saved work</button>
+                        <button v-if="sdTeamEntryLink(row.team).linked && !sdTeamEntryLink(row.team).linked.sharedRoom" @click="sdTeamLinkAction(row.team, 'detach')" :disabled="sdTeamBusy || !managedOnlineAvailable">Detach Origin</button>
+                        <button v-for="choice in sdTeamEntryLink(row.team).choices?.filter(item=>item.groupId!==sdTeamEntryLink(row.team).linked?.groupId)" :key="choice.groupId" @click="sdTeamLinkAction(row.team, 'link', choice.groupId)" :disabled="sdTeamBusy || !managedOnlineAvailable">Link {{ choice.name }}</button>
+                      </template>
+                    </div>
+                  </section>
+                </td></tr>
+              </template></tbody>
             </table>
           </div>
-          <p v-if="managedCatalogLoading && !managedCatalogLoaded" class="versionLoading versionMuted" role="status"><span class="browserWorkSpinner" aria-hidden="true"></span> Loading online versions…</p>
-          <p v-else-if="managedOnlineAvailable && managedCatalogLoaded && !managedVisibleVersions.length" class="versionMuted">No source versions have been published for this game.</p>
+          <p v-if="managedCatalogLoading && !managedCatalogLoaded && !releaseRows.length" class="versionLoading versionMuted" role="status"><span class="browserWorkSpinner" aria-hidden="true"></span> Loading online versions…</p>
+          <p v-else-if="managedCatalogLoaded && !releaseRows.length" class="versionMuted">{{ sdTeamBranchVisible ? 'No versions yet. Import a StatDescriptions ZIP to start this team’s source history.' : 'No source versions have been published for this game.' }}</p>
+          </template>
+          <template v-if="sdTeamBranchVisible">
+            <div v-if="sdTeamSyncConflict || sdTeamKeepingLocal" class="versionActions sdTeamLink">
+              <button type="button" @click="sdTeamKeepLocal" :disabled="sdTeamBusy">Keep queued versions on this device</button>
+              <button v-if="sdTeamDuplicateVersion" type="button" @click="sdTeamOpenVersion(sdTeamDuplicateVersion)" :disabled="sdTeamBusy || managedVersionBusy">Open existing {{ sdTeamNodeName(sdTeamDuplicateVersion) }}</button>
+              <button v-if="sdTeamSharedNode" type="button" @click="sdTeamOpenVersion(sdTeamSharedNode)" :disabled="sdTeamBusy">{{ sdTeamBranch.head ? 'Open team head' : 'Open shared Origin' }}</button>
+              <span v-if="sdTeamKeepingLocal" class="sdTeamLocalProgress" role="status"><span class="browserWorkSpinner" aria-hidden="true"></span>Keeping queued versions on this device…</span>
+            </div>
+            <p v-if="sdTeamBranch?.originAhead" class="versionMuted">Origin has a newer version. The team can continue from its current source.</p>
+            <div v-if="sdTeamReconcileResult" class="sdTeamLink" aria-live="polite">
+              <span v-if="sdTeamReconcileResult.copied">{{ sdTeamReconcileResult.copied }} Saved files reconciled.</span>
+              <span v-else-if="!sdTeamReconcileResult.conflicts.length">Saved work checked.</span>
+              <details v-if="sdTeamReconcileResult.conflicts.length"><summary>{{ sdTeamReconcileResult.conflicts.length }} files need review</summary><ul><li v-for="file in sdTeamReconcileResult.conflicts" :key="file.filepath">{{ file.filepath }}<small v-if="file.reason">{{ file.reason }}</small><div class="versionActions"><button v-if="sdTeamReconcileResult.entry" @click="sdTeamOpenVersion(sdTeamReconcileResult.entry,file.filepath)" :disabled="sdTeamBusy">Open team file</button><button v-if="sdTeamReconcileResult.linked" @click="sdTeamOpenVersion(sdTeamReconcileResult.linked,file.filepath)" :disabled="sdTeamBusy">Open Origin file</button></div></li></ul></details>
+              <button v-if="sdTeamReconcileResult.nextCursor" @click="sdTeamReconcile(sdTeamReconcileResult.nextCursor,false,sdTeamReconcileResult.entry?.id)" :disabled="sdTeamBusy || sdTeamReconcileBusy">Check more files</button>
+            </div>
+            <details v-if="sdTeamSharedOriginalsVisible" class="versionOfflineDisclosure" @toggle="$event.target.open && sdTeamLoadOriginals()">
+              <summary>Shared original ZIPs</summary>
+              <div class="versionOfflineDisclosureBody sdTeamOriginals">
+                <app-notice v-if="sdTeamOriginalsError" tone="error" role="alert">{{ sdTeamOriginalsError }}</app-notice>
+                <p v-if="sdTeamOriginalsLoaded && !sdTeamOriginals.length" class="versionMuted">No shared originals are available for this game.</p>
+                <ul v-if="sdTeamOriginals.length"><li v-for="original in sdTeamOriginals" :key="original.zipHash"><span><strong>{{ original.releaseName || original.filename || 'StatDescriptions.zip' }}</strong><small class="versionHash" :title="original.zipHash">{{ original.zipHash.slice(0, 16) }} · {{ sdTeamOriginalDetails(original) }}</small></span><button type="button" @click="sdTeamImportNext(null, original)" :disabled="sdTeamBusy || managedVersionBusy || original.zipHash === sdTeamWorkingNode?.zipHash">Import from shared ZIP</button></li></ul>
+                <button v-if="sdTeamOriginalsCursor !== null" @click="sdTeamLoadOriginals(true)" :disabled="sdTeamOriginalsBusy">Show more originals</button>
+              </div>
+            </details>
+            <details v-if="sdTeamEarlierLocalVersions.length" class="versionOfflineDisclosure">
+              <summary>Earlier workspace versions</summary>
+              <div class="versionOfflineDisclosureBody sdTeamOriginals"><ul><li v-for="version in sdTeamEarlierLocalVersions" :key="version.sourceHash"><span><strong>{{ version.name || 'StatDescriptions.zip' }}</strong><small class="versionHash" :title="version.sourceHash">{{ version.sourceHash.slice(0, 16) }}</small></span><div class="versionActions"><button type="button" @click="sdTeamOpenVersion({baselineId:version.sourceHash})" :disabled="sdTeamBusy || managedVersionBusy">Open</button><button type="button" @click="sdTeamUseLocalVersion(version)" :disabled="sdTeamBusy || managedVersionBusy">Use as team source</button></div></li></ul></div>
+            </details>
+            <div v-if="sdTeamRestoreSource" class="sdTeamLink"><label>Choose the original ZIP for {{ sdTeamRestoreSource.version.name || sdTeamRestoreSource.version.sourceHash.slice(0, 16) }} <input type="file" accept=".zip,application/zip" @change="sdTeamRestoreOriginalSelected" :disabled="sdTeamBusy"></label><button type="button" @click="sdTeamRestoreSource = null">Cancel</button></div>
           </template>
         </section>
         <section class="versionPanel offlineVersion" :aria-label="sdTeamBranchVisible ? 'Local workbooks' : 'Offline workspace'">
@@ -539,26 +576,6 @@
           </div>
         </section>
       </div>
-      <section v-if="managedCatalogAccess && managedSelectedVersion" class="versionPanel versionDetails" aria-label="Selected version">
-        <header class="versionPanelHeading selectedVersionHeader"><div><h2 class="versionTitleLine">{{ managedSelectedVersion.name }} <span v-if="managedSelectedVersion.isHead" class="versionBadge">HEAD</span></h2><p tabindex="0" v-tooltip="managedDeadlineTooltip(managedSelectedVersion.deadlineAt)" :aria-label="managedDeadlineTooltip(managedSelectedVersion.deadlineAt)">{{ managedFormatDeadline(managedSelectedVersion.deadlineAt) }}</p><p v-if="managedSelectedVersion.zipHash" class="versionHash" tabindex="0" v-tooltip="'ZIP SHA-256: ' + managedSelectedVersion.zipHash" :aria-label="'ZIP SHA-256: ' + managedSelectedVersion.zipHash">ZIP {{ managedSelectedVersion.zipHash?.slice(0, 16) }}</p></div><button v-if="managedManagerAccess" @click="ctOpenUpload(managedSelectedVersion)" :disabled="ctUploading">Add content group</button></header>
-        <app-notice tone="error" v-if="ctError" class="versionError" role="alert">{{ ctError }}</app-notice>
-        <app-notice tone="info" v-if="managedSelectedVersion.status === 'withdrawn'" class="versionNotice">This version was withdrawn. Its work and history remain available for reference and recovery.</app-notice>
-        <div v-if="ctAssignmentRows.length" class="versionTableScroll"><table class="versionTable teamVersionTable contentGroupTeamTable"><thead><tr><th scope="col" :aria-sort="managedTeamSort === 'language' ? (managedTeamSortDir === 'asc' ? 'ascending' : 'descending') : 'none'"><button class="tableSort" @click="managedSortTeams('language')">Assignment <span aria-hidden="true">{{ managedTeamSort === 'language' ? managedTeamSortIcon : '' }}</span></button></th><th scope="col" :aria-sort="managedTeamSort === 'progress' ? (managedTeamSortDir === 'asc' ? 'ascending' : 'descending') : 'none'"><button class="tableSort" @click="managedSortTeams('progress')">Progress <span aria-hidden="true">{{ managedTeamSort === 'progress' ? managedTeamSortIcon : '' }}</span></button></th><th scope="col">Online</th><th scope="col">Actions</th></tr></thead><tbody>
-          <tr v-for="row in ctAssignmentRows" :key="row.key" class="ctGroupTeam" :data-content-group="row.group?.id" :data-language="row.team.language" @dblclick="row.legacy ? managedOpenTeam(managedSelectedVersion,row.team,$event) : !ctBusy && !managedRowActionTarget($event) && ctOpenGroup(managedSelectedVersion,row.group,row.team.language)">
-            <td><span class="versionNameLine"><a class="teamEditorLink" href="#table" @click.prevent.stop="row.legacy ? managedOpenTeam(managedSelectedVersion,row.team) : !ctBusy && ctOpenGroup(managedSelectedVersion,row.group,row.team.language)" @dblclick.stop :aria-disabled="(row.legacy ? managedVersionBusy : ctBusy) ? 'true' : undefined" v-tooltip="row.group?.assets?.map(asset => asset.filename).filter(Boolean).join('\n')"><strong>{{ row.label }}</strong></a><span v-if="row.team.ended" class="versionBadge ended">Ended</span></span><small>{{ row.team.counts?.loaded ?? 0 }} {{ row.contentMode === 'clienttext' ? 'IDs' : 'files' }}</small><small v-if="row.team.changesAfterCollection" class="versionDropped">Changes since collection</small></td>
-            <td><div class="versionProgress" :class="{ empty: !ctAssignmentProgress(row).total }" tabindex="0" role="meter" v-tooltip="ctAssignmentProgressTooltip(row)" :aria-label="ctAssignmentProgressTooltip(row)" :aria-valuenow="ctAssignmentProgress(row).saved" :aria-valuemax="Math.max(1,ctAssignmentProgress(row).total)" aria-valuemin="0">
-              <div class="versionProgressSummary"><strong>{{ ctAssignmentProgress(row).total ? ctAssignmentProgress(row).saved + ' / ' + ctAssignmentProgress(row).total : '—' }}</strong><span v-if="ctAssignmentProgress(row).total">{{ ctAssignmentProgress(row).percent }}%</span></div>
-              <div class="versionProgressTrack" aria-hidden="true"><span class="saved" :style="{ width: ctAssignmentProgress(row).savedWidth }"></span><span class="revised" :style="{ width: ctAssignmentProgress(row).revisedWidth }"></span><span class="missing" :style="{ width: ctAssignmentProgress(row).missingWidth }"></span><span v-if="row.contentMode === 'clienttext'" class="outdated" :style="{ width: ctAssignmentProgress(row).outdatedWidth }"></span></div>
-            </div></td>
-            <td><div class="versionPresence"><span v-for="peer in (row.team.presence || [])" :key="peer.sessionId || peer.id" class="collaborationAvatar" :class="{ away: peer.away }" :style="{ '--collaboration-color': collaborationPeerColor(peer) }" role="img" tabindex="0" :aria-label="collaborationParticipantLabel(peer)" v-tooltip="collaborationParticipantLabel(peer)"><span class="collaborationAvatarFace" aria-hidden="true">{{ collaborationParticipantInitials(peer) }}</span></span><small v-if="!row.team.presence?.length">—</small></div></td>
-            <td><div class="versionTeamActions" @click.stop @dblclick.stop>
-              <template v-if="row.legacy"><button :class="{ primaryAction: managedSingleLanguageAccess }" @click="managedOpenTeam(managedSelectedVersion,row.team)" :disabled="managedVersionBusy">Open editor</button><template v-if="cloudCanAccessAllLanguages"><button @click="managedCollect(row.team,false)" :disabled="managedVersionBusy || !managedOnlineAvailable || !row.team.counts.saved" v-tooltip="'Download server-accepted Saved work without ending this team’s translation window.'">Download</button><button @click="managedCollect(row.team)" :disabled="managedVersionBusy || !managedOnlineAvailable">{{ row.team.ended ? 'Recollect' : row.team.counts.saved ? 'Download and end' : 'Mark ended — no saved files' }}</button><button v-if="row.team.latestCollection?.downloadReady" @click="managedDownloadCollection(row.team)" :disabled="!managedOnlineAvailable">Download collection</button><select v-if="row.team.collections?.filter(c => c.downloadReady).length > 1" aria-label="Download previous snapshot" @change="managedDownloadPrevious(row.team,$event)" :disabled="!managedOnlineAvailable"><option value="">Previous snapshots…</option><option v-for="collection in row.team.collections.filter(c => c.downloadReady)" :key="collection.id" :value="collection.id">{{ collection.kind === 'download_only' ? 'Download snapshot' : 'Collection' }} {{ collection.sequence }} · {{ managedFormatDate(collection.createdAt) }}</option></select><button v-if="row.team.ended" @click="managedReopen(row.team)" :disabled="managedVersionBusy || !managedOnlineAvailable">Reopen</button></template></template>
-              <template v-else><button :class="{ primaryAction: managedSingleLanguageAccess }" @click="ctOpenGroup(managedSelectedVersion,row.group,row.team.language)" :disabled="ctBusy">Open editor</button><template v-if="managedManagerAccess"><button @click="ctCollect(managedSelectedVersion,row.group,row.team,false)" :disabled="ctBusy">Download</button><button @click="ctCollect(managedSelectedVersion,row.group,row.team,true)" :disabled="ctBusy">Download and end</button><select v-if="row.team.collections?.length" aria-label="Previous snapshots" @change="ctDownloadSnapshot(managedSelectedVersion,row.group,row.team,$event)" :disabled="ctBusy"><option value="">Previous snapshots…</option><option v-for="collection in row.team.collections" :key="collection.id" :value="collection.id">{{ collection.endWindow ? 'Collection' : 'Download' }} {{ collection.sequence }} · {{ managedFormatDate(collection.createdAt) }}</option></select><button v-if="row.team.ended" @click="ctReopen(managedSelectedVersion,row.group,row.team)" :disabled="ctBusy">Reopen</button></template><button v-if="row.team.recoveries?.length" @click="managedShowRecoveries({...row.team,contentGroup:row.group})">Preserved copies ({{ row.team.recoveries.length }})</button></template>
-            </div></td>
-          </tr></tbody></table></div>
-        <p v-else-if="managedDetailsLoading && !managedDetailsLoaded" class="versionLoading versionMuted" role="status"><span class="browserWorkSpinner" aria-hidden="true"></span> Loading team details…</p>
-        <p v-else-if="managedDetailsLoaded" class="versionMuted">No assignments are available for this version.</p>
-      </section>
     </section>
     <div v-if="ctUploadVisible" class="importDialogOverlay versionModalBackdrop" @click.self="ctCloseUpload">
       <section class="box ctUploadDialog" aria-label="Content upload">
@@ -1773,6 +1790,8 @@
   <script src="managedCollectionExports.js"></script>
   <script src="managedVersions.js"></script>
   <script src="sdTeamBranches.js"></script>
+  <script src="releaseBrowserGraph.js"></script>
+  <script src="releaseBrowser.js"></script>
   <script src="clientTextFormatting.js"></script>
   <script src="clientTextComparisons.js"></script>
   <script src="privateAssets.js"></script>

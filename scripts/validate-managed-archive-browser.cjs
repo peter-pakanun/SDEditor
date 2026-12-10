@@ -102,7 +102,8 @@ async function run() {
       const request = vm._cloud.request.bind(vm._cloud);
       vm._cloud.request = async (path, ...args) => { const began = performance.now(); try { return await request(path, ...args); } finally { if (path.endsWith('/original')) measurements.originalDownloadMs = performance.now() - began; } };
     }, { secret });
-    const openEditor = page.locator('.onlineVersionTable').getByRole('button', { name: 'Open editor', exact: true });
+    await page.locator('.releaseSummaryRow[data-version-id] .releaseToggle').click();
+    const openEditor = page.locator('.versionRowActions').getByRole('button', { name: 'Open editor', exact: true });
     await openEditor.waitFor();
     phase = Date.now(); await openEditor.click();
     await page.waitForFunction(() => !window.__managedFixtureApp.managedVersionBusy, null, { timeout: 180000 });

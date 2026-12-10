@@ -1,5 +1,6 @@
 'use strict';
 // Disposable normal-mode acceptance check: real API/auth, IndexedDB and the ClientText worker.
+const { summary: releaseSummary, expand: expandRelease } = require('./release-browser-fixture-helpers.cjs');
 const assert = require('node:assert/strict');
 const { createRequire } = require('node:module');
 const { resolve, join, sep } = require('node:path');
@@ -356,7 +357,7 @@ async function run() {
             const translator = await translatorContext.newPage();
             translator.on('pageerror', error => failures.push(error.message));
             await bootstrap(translator, 'translator');
-            await translator.getByRole('link', { name: version.name, exact: true }).waitFor();
+            await expandRelease(translator, releaseSummary(translator, version.name));
             await translator.evaluate(async id => { await window.__clientFixtureApp.managedReadDetails(id); }, version.id);
             assert.deepEqual(await translator.evaluate(() => window.__clientFixtureApp.ctAssignmentRows.map(row => row.team.language)), ['Thai'], 'Translator sees only the assigned ClientText language while selected local language is French');
             assert.equal(await translator.getByRole('button', { name: 'Upload next version', exact: true }).count(), 0);
@@ -371,7 +372,7 @@ async function run() {
                 return vm?.offlineStoreReady && vm.cloudUser?.role === 'manager' && !vm.workspaceInitializationActive;
             });
             await translator.evaluate(async () => { await window.__clientFixtureApp.activateGameVersion('poe2', { checkMigration: false }); });
-            await translator.getByRole('button', { name: version.name, exact: true }).click();
+            await expandRelease(translator, releaseSummary(translator, version.name));
             const promotedDetails = translator.getByRole('region', { name: 'Selected version' });
             await promotedDetails.locator('.contentGroupTeamTable tbody tr').first().waitFor();
             assert.deepEqual(await translator.evaluate(() => window.__clientFixtureApp.ctAssignmentRows.map(row => row.team.language).sort()),
@@ -2063,7 +2064,7 @@ async function run() {
             assert.equal(await page.evaluate(() => window.__clientFixtureApp.ctUploadError), '', 'Metadata-only version draft is saved');
             const draftVersionId = await page.evaluate(() => window.__clientFixtureApp.ctUploadVersion.id);
             await upload.getByRole('button', { name: 'Close', exact: true }).click();
-            await bootstrap(); await page.getByRole('button', { name: 'Shared ClientText fixture', exact: true }).click();
+            await bootstrap(); await expandRelease(page, releaseSummary(page, 'Shared ClientText fixture'));
             const details = page.getByRole('region', { name: 'Selected version' });
             assert.equal(await details.locator('[data-content-group]').count(), 0, 'Version starts without attached content');
             await details.getByRole('button', { name: 'Add content group', exact: true }).click();
@@ -2430,7 +2431,7 @@ async function run() {
                 if (await workspace.isVisible()) await workspace.getByRole('button', { name: 'Versions', exact: true }).click();
                 else await page.locator('.workspaceFooter .versionStatusName').click();
                 await page.waitForFunction(() => window.__clientFixtureApp.versionChooserVisible);
-                await page.getByRole('button', { name: versionName, exact: true }).click();
+                await expandRelease(page, releaseSummary(page, versionName));
                 await details.locator('tr[data-content-group="' + groupId + '"][data-language="French"]').getByRole('button', { name: 'Open editor', exact: true }).click();
             };
             for (const size of desktopSizes) {
@@ -2506,7 +2507,7 @@ async function run() {
             await page.getByRole('button', { name: 'Save & close', exact: true }).click();
             await page.waitForFunction(() => { const vm = window.__clientFixtureApp; return !vm.editorSessionActive && !vm.editorSaving; });
             assert.equal(await page.evaluate(() => window.__clientFixtureApp.showVersionChooser()), true, 'Versions opens after the final SD save');
-            await page.getByRole('button', { name: 'Shared ClientText fixture', exact: true }).click();
+            await expandRelease(page, releaseSummary(page, 'Shared ClientText fixture'));
             const statCollection = page.waitForEvent('download'); await statTeam.getByRole('button', { name: 'Download', exact: true }).click();
             const statDownload = await statCollection, exportedStats = await JSZip.loadAsync(readFileSync(await statDownload.path()));
             await closeExportDialog(page);
@@ -2542,7 +2543,7 @@ async function run() {
             await page.evaluate(async () => { const vm = window.__clientFixtureApp; await vm.waitForPendingSaves(); await vm._collaboration?.retry(); });
             await page.waitForFunction(() => { const collaboration = window.__clientFixtureApp._collaboration?.snapshot({ includeFiles: false }); return collaboration?.connected && !collaboration.pending; });
             await bootstrap();
-            await page.getByRole('button', { name: 'Identical-original StatDescription fixture', exact: true }).click();
+            await expandRelease(page, releaseSummary(page, 'Identical-original StatDescription fixture'));
             await secondTeam.getByRole('button', { name: 'Open editor', exact: true }).click();
             await page.waitForFunction(groupId => { const vm = window.__clientFixtureApp; if (vm.managedVisibleError) throw new Error(vm.managedVisibleError); return vm.activeContentGroup?.id === groupId && !vm.workspaceInitializationActive && !vm.versionChooserVisible; }, secondGroup.id);
             await page.waitForFunction(() => { const collaboration = window.__clientFixtureApp._collaboration?.snapshot({ includeFiles: false }); return collaboration?.connected && !collaboration.pending; });
@@ -2556,7 +2557,7 @@ async function run() {
                 return workspace?.staged?.French?.['specific_skill_stat_descriptions/explosive_grenade/fire.txt']?.translations;
             }, statScope.scope);
             assert.deepEqual(retainedOldWork, ['Dégâts de feu du groupe'], 'The previous group remains intact before reopening');
-            await page.getByRole('button', { name: 'Shared ClientText fixture', exact: true }).click();
+            await expandRelease(page, releaseSummary(page, 'Shared ClientText fixture'));
             await statTeam.getByRole('button', { name: 'Open editor', exact: true }).click();
             const olderVersionWarning = page.getByRole('dialog', { name: 'Open source version?', exact: true });
             await olderVersionWarning.waitFor(); assert.match(await olderVersionWarning.textContent(), /not HEAD/);
@@ -2601,7 +2602,7 @@ async function run() {
             await context.setOffline(false);
             results.push('Both identical-baseline SD groups activate from the real cached catalog with the browser offline and retain independent translations');
             assert.equal(await page.evaluate(() => window.__clientFixtureApp.showVersionChooser()), true);
-            await page.getByRole('button', { name: 'Identical-original StatDescription fixture', exact: true }).click();
+            await expandRelease(page, releaseSummary(page, 'Identical-original StatDescription fixture'));
             await details.getByRole('button', { name: 'Add content group', exact: true }).click();
             await upload.locator('input[type=file]').first().setInputFiles(files);
             await upload.getByRole('button', { name: 'Prepare and validate', exact: true }).click();

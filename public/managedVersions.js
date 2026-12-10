@@ -223,23 +223,11 @@
       this._managedVisibility = () => { if (!document.hidden) this.refreshManagedVersions(); };
       this._managedOnline = () => this.refreshManagedVersions();
       root.addEventListener('online', this._managedOnline); document.addEventListener('visibilitychange', this._managedVisibility);
-      this._managedMenuClick = event => {
-        const menu = event.target?.closest?.('.versionActionMenu');
-        const action = menu && event.target?.closest?.('button, a');
-        this.managedCloseVersionMenus(action ? null : menu, action ? menu : null);
-      };
-      this._managedMenuMove = event => {
-        if (!event.target?.closest?.('.versionActionMenuItems')) this.managedCloseVersionMenus();
-      };
-      document.addEventListener('click', this._managedMenuClick, true);
-      document.addEventListener('scroll', this._managedMenuMove, true); root.addEventListener('resize', this._managedMenuMove);
       this._managedTimer = setInterval(() => { this.managedNow = Date.now(); if (!document.hidden) this.refreshManagedVersions(); }, 20000);
     },
     beforeUnmount() {
       clearInterval(this._managedTimer); this._managedScopeRun = (this._managedScopeRun || 0) + 1;
       this.closeManagedPresence(); root.removeEventListener('online', this._managedOnline); document.removeEventListener('visibilitychange', this._managedVisibility);
-      document.removeEventListener('click', this._managedMenuClick, true);
-      document.removeEventListener('scroll', this._managedMenuMove, true); root.removeEventListener('resize', this._managedMenuMove);
     },
     methods: {
       managedSortTeams(sort) {
@@ -271,28 +259,6 @@
         const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
           : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
         tabs[index].click(); tabs[index].focus();
-      },
-      managedCloseVersionMenus(except, returnFocus) {
-        for (const menu of document.querySelectorAll('.versionActionMenu[open]')) {
-          if (menu === except) continue;
-          menu.open = false;
-          if (menu === returnFocus) menu.querySelector('summary')?.focus();
-        }
-      },
-      managedVersionMenuToggle(event) {
-        const menu = event.currentTarget;
-        if (!menu.open) return;
-        this.$nextTick(() => {
-          if (!menu.open || !menu.isConnected) return;
-          this.managedCloseVersionMenus(menu);
-          const summary = menu.querySelector('summary'), items = menu.querySelector('.versionActionMenuItems');
-          if (!summary || !items) return;
-          const anchor = summary.getBoundingClientRect(), box = items.getBoundingClientRect(), edge = 8;
-          const left = Math.max(edge, Math.min(anchor.right - box.width, root.innerWidth - box.width - edge));
-          const below = anchor.bottom + 6;
-          const top = below + box.height <= root.innerHeight - edge ? below : Math.max(edge, anchor.top - box.height - 6);
-          items.style.left = left + 'px'; items.style.top = top + 'px';
-        });
       },
       managedModalVisibility(visible, inputId) {
         if (visible) {
@@ -542,21 +508,6 @@
       },
       managedCached(version) { return this.localVersions.some(v => v.hasSource && v.sourceHash === version.sourceHash && v.branchId === version.branchId); },
       managedRowActionTarget(event) { return !!event?.target?.closest?.('a, button, input, select, textarea, summary, details, [role="button"]'); },
-      async managedSelectVersionDetails(versionId) {
-        const result = await this.managedReadDetails(versionId);
-        await this.$nextTick();
-        if (this.selectedManagedVersionId !== versionId) return result;
-        this.$el?.querySelector?.('.versionDetails .teamVersionTable')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-        return result;
-      },
-      managedSelectVersionRow(version, event) {
-        if (this.managedVersionBusy || this.managedRowActionTarget(event)) return;
-        return this.managedSelectVersionDetails(version.id);
-      },
-      managedOpenVersionRow(version, event) {
-        if (this.managedRowActionTarget(event)) return false;
-        return this.managedOpenVersion(version);
-      },
       managedOpenVersion(version) {
         if (!this.managedSingleLanguageAccess) return false;
         const groups = version.contentGroups || this.managedDetailsForVersion(version)?.contentGroups || [];

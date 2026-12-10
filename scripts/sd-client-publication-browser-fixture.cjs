@@ -8,6 +8,7 @@ const { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } = require
 const { createServer } = require('node:http');
 const { Readable } = require('node:stream');
 const { randomUUID } = require('node:crypto');
+const { expand } = require('./release-browser-fixture-helpers.cjs');
 const codec = require('../public/statDescCodec.js');
 
 const runtime = 'C:/Users/lpeac/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules';
@@ -157,16 +158,21 @@ async function run() {
         const metadataDraft = content.createVersion('fixture-admin', { game: 'poe2', name: 'Fixture metadata only', promotion: 'manual', expectedHeadId: old.version.id, idempotencyKey: randomUUID() }).version;
         await page.evaluate(async () => { await window.__sdFixtureApp.showVersionChooser(); });
         const candidateRow = page.locator('[data-version-id="' + published.version.id + '"]');
-        await candidateRow.getByText('Awaiting promotion', { exact: true }).waitFor();
-        await page.locator('[data-version-id="' + metadataDraft.id + '"]').getByText('Draft', { exact: true }).waitFor();
-        assert.equal(await page.locator('[data-version-id="' + metadataDraft.id + '"]').getByRole('button', { name: 'Promote', exact: true }).count(), 0);
+        await candidateRow.locator('.releaseToggle').waitFor();
+        assert.match(await candidateRow.locator('.releaseBranchState').getAttribute('aria-label'), /awaiting promotion/i);
+        const draftRow = page.locator('.releaseSummaryRow[data-version-id="' + metadataDraft.id + '"]');
+        await draftRow.waitFor();
+        assert.equal(await draftRow.locator('.releaseVersionState').getAttribute('aria-label'), 'Draft');
+        const draftDetails = await expand(page, draftRow);
+        assert.equal(await draftDetails.getByRole('button', { name: 'Promote', exact: true }).count(), 0);
+        const candidateDetails = await expand(page, candidateRow);
         for (const theme of ['light', 'grey', 'dark', 'modern-dark']) {
             await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
             await page.setViewportSize({ width: 1160, height: 1000 });
             await page.screenshot({ path: join(directory, 'promotion-' + theme + '.png') });
         }
         await page.setViewportSize({ width: 1440, height: 1000 });
-        await candidateRow.getByRole('button', { name: 'Promote', exact: true }).click();
+        await candidateDetails.getByRole('button', { name: 'Promote', exact: true }).click();
         await page.locator('.appDialogCancel').click();
         assert.equal(api.locals.versions.branch('poe2').head_version_id, old.version.id, 'Cancelling promotion changes no release state');
         const promotionRequests = [];
@@ -175,7 +181,7 @@ async function run() {
             if (promotionRequests.length === 1) { const accepted = await route.fetch(); assert.equal(accepted.status(), 200); await route.abort('failed'); }
             else await route.continue();
         });
-        await candidateRow.getByRole('button', { name: 'Promote', exact: true }).focus();
+        await candidateDetails.getByRole('button', { name: 'Promote', exact: true }).focus();
         await page.keyboard.press('Enter');
         await page.locator('.appDialogConfirm').click();
         await page.getByRole('button', { name: 'Resume promotion', exact: true }).waitFor();
@@ -186,8 +192,7 @@ async function run() {
         await replayed;
         await page.waitForFunction(id => window.__sdFixtureApp.managedBranch?.headVersionId === id && !window.__sdFixtureApp.managedVersionBusy, published.version.id);
         assert.equal(promotionRequests.length, 2); assert.deepEqual(promotionRequests[1], promotionRequests[0], 'Lost promotion responses retry the exact durable command');
-        await candidateRow.getByText('HEAD', { exact: true }).waitFor();
-        assert.equal(await candidateRow.getByText('Awaiting promotion', { exact: true }).count(), 0);
+        assert.match(await candidateRow.locator('.releaseBranchState').getAttribute('aria-label'), /head/i);
         assert.deepEqual(collaboration.file(oldRoom, path('carry')), oldSaved, 'Promotion preserves predecessor Saved work and history');
         assert.equal((await page.evaluate(() => window.__sdFixtureApp._ctStore.listRequests(window.__sdFixtureApp.ctRequestScope()))).filter(row => row.payload.kind === 'promotion').length, 0);
         published.version = content.publicVersion(content.version(published.version.id, 'fixture-admin'));
@@ -354,7 +359,7 @@ async function run() {
         const team10 = await zipBytes([...incoming, file('team-ten', 'Ten', undefined)]);
         const { archive: team10Archive, files: team10Files } = await parseArchive(team10, { expectedGame: 'poe2' });
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
-        await translator.locator('.sdTeamPanel input[type=file]').setInputFiles({ name: 'Team-v10.zip', mimeType: 'application/zip', buffer: team10 });
+        await translator.locator('.onlineVersions input[type=file]').setInputFiles({ name: 'Team-v10.zip', mimeType: 'application/zip', buffer: team10 });
         const waitForTeam = async id => {
             try {
                 await translator.waitForFunction(id => window.__sdFixtureApp.sdTeamBranch?.head?.baselineId === id
@@ -380,7 +385,7 @@ async function run() {
         const team11Archive = (await parseArchive(team11, { expectedGame: 'poe2' })).archive;
         await translatorContext.setOffline(true);
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
-        await translator.locator('.sdTeamPanel input[type=file]').setInputFiles({ name: 'Team-v11.zip', mimeType: 'application/zip', buffer: team11 });
+        await translator.locator('.onlineVersions input[type=file]').setInputFiles({ name: 'Team-v11.zip', mimeType: 'application/zip', buffer: team11 });
         await translator.waitForFunction(id => window.__sdFixtureApp.sdTeamCheckpoints.some(node => node.baselineId === id), team11Archive.baselineId);
         assert.equal(await translator.evaluate(() => window.__sdFixtureApp.sdTeamBranch.head.baselineId), team10Archive.baselineId);
         await translatorContext.setOffline(false);
@@ -407,17 +412,21 @@ async function run() {
         };
         translator.on('request', trackDuplicateWrites);
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
-        const teamRow = zipHash => translator.locator('.sdTeamNode-team').filter({ has: translator.locator('.versionHash[title="' + zipHash + '"]') });
-        const earlierDates = teamRow(team10Archive.zipHash).locator('.sdTeamNodeDates');
-        const edited = earlierDates.locator('span').filter({ hasText: 'Last edited' }).locator('time');
+        const teamRow = id => translator.locator('.releaseSummaryRow[data-team-id="' + id + '"]');
+        const earlierRow = teamRow(earlierTeam.id);
+        const earlierDetails = await expand(translator, earlierRow);
+        const earlierDates = earlierDetails.locator('.releaseTeamDetails .releaseFacts');
+        const edited = earlierDates.locator('dt:text-is("Last edited") + dd time');
         await edited.waitFor();
         assert.equal(await edited.getAttribute('datetime'), earlierWithDates.lastEditedAt);
         assert.equal(await edited.innerText(), await translator.evaluate(instant => new Date(instant).toLocaleString(), earlierWithDates.lastEditedAt));
-        assert.equal(await earlierDates.locator('span').filter({ hasText: 'Imported' }).locator('time').getAttribute('datetime'), earlierWithDates.createdAt);
-        const headDates = teamRow(team11Archive.zipHash).locator('.sdTeamNodeDates');
+        assert.equal(await earlierDates.locator('dt:text-is("Imported") + dd time').getAttribute('datetime'), earlierWithDates.createdAt);
+        const headDetails = await expand(translator, teamRow(timestampedTeam.head.id));
+        assert.equal(await earlierRow.locator('.releaseToggle').getAttribute('aria-expanded'), 'false', 'Opening a different release collapses the old row');
+        const headDates = headDetails.locator('.releaseTeamDetails .releaseFacts');
         assert.equal(await headDates.locator('time').getAttribute('datetime'), timestampedTeam.head.createdAt);
         assert.equal(await headDates.getByText('Last edited').count(), 0, 'Automatically carried translations do not count as an edit');
-        const selectEarlierZip = () => translator.locator('.sdTeamPanel input[type=file]').setInputFiles({
+        const selectEarlierZip = () => translator.locator('.onlineVersions input[type=file]').setInputFiles({
             name: 'Same-original-renamed.zip', mimeType: 'application/zip', buffer: team10,
         });
         await selectEarlierZip();
@@ -437,8 +446,11 @@ async function run() {
         assert.equal(await translator.evaluate(async () => (await OfflineStore.listSDTeamBranchCheckpoints(window.__sdFixtureApp.sdTeamScope)).length), 0);
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
         await queueWorkspace({ rawZip: team10, archive: team10Archive, parentBaselineId: team11Archive.baselineId });
-        await translator.getByText('On this device · team sync blocked', { exact: true }).waitFor();
-        await translator.locator('.sdTeamNode-pending .sdTeamNodeDates').getByText('Imported').waitFor();
+        const pendingRow = translator.locator('.releaseSummaryRow[data-pending="true"]');
+        await pendingRow.waitFor();
+        const pendingDetail = await expand(translator, pendingRow);
+        await pendingDetail.locator('.releaseTeamDetails').getByText('Imported', { exact: true }).waitFor();
+        await pendingDetail.getByText('Team sync blocked', { exact: true }).waitFor();
         const openExisting = translator.getByRole('button', { name: /^Open existing / });
         await openExisting.click();
         await translator.waitForFunction(id => window.__sdFixtureApp.sourceIdentity === id && !window.__sdFixtureApp.sdTeamBusy, team10Archive.baselineId);
@@ -472,14 +484,91 @@ async function run() {
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
         await translator.waitForFunction(id => window.__sdFixtureApp.sdTeamBranch?.linked?.groupId === id, matched.id);
         assert.deepEqual(collaboration.file(matched.roomId, path('carry'))?.translations, ['Accepted authored carry']);
-        await translator.locator('.sdTeamLanes section').first().waitFor();
-        assert.equal(await translator.locator('.sdTeamLanes section').count(), 2);
-        for (const theme of ['light', 'grey', 'dark', 'modern-dark']) {
+        const matchOrigin = '.releaseSummaryRow[data-version-id="' + matched.versionId + '"]';
+        await translator.locator(matchOrigin).waitFor();
+        assert.equal(await translator.locator(matchOrigin).getAttribute('data-joined'), null, 'Matching a candidate leaves Team and Origin on their own rails before promotion');
+        const matchTeam = teamRow(timestampedTeam.head.id);
+        const separateDetail = await expand(translator, matchTeam);
+        const openTeam = separateDetail.getByRole('button', { name: 'Open Team workspace', exact: true });
+        await translator.setViewportSize({ width: 1160, height: 650 });
+        await openTeam.focus();
+        const teamScroll = await translator.evaluate(() => {
+            window.__focusedTeamControl = document.activeElement;
+            const scroll = document.scrollingElement;
+            scroll.scrollTop = Math.min(80, scroll.scrollHeight - scroll.clientHeight);
+            return scroll.scrollTop;
+        });
+        assert.ok(teamScroll > 0, 'The desktop chooser is scrolled before the background refresh');
+        await translator.evaluate(async () => {
+            const vm = window.__sdFixtureApp;
+            await Promise.all([vm.refreshManagedVersions(), vm.sdTeamRefresh()]);
+            await vm.$nextTick();
+        });
+        assert.equal(await matchTeam.locator('.releaseToggle').getAttribute('aria-expanded'), 'true');
+        assert.equal(await openTeam.evaluate(node => node === document.activeElement && node === window.__focusedTeamControl), true);
+        assert.equal(await translator.evaluate(() => document.scrollingElement.scrollTop), teamScroll, 'A same-version refresh preserves scroll');
+        await page.evaluate(() => window.__sdFixtureApp.showVersionChooser());
+        const matchDetails = await expand(page, page.locator(matchOrigin));
+        await matchDetails.getByRole('button', { name: 'Promote', exact: true }).click();
+        await page.locator('.appDialogConfirm').click();
+        await page.waitForFunction(id => window.__sdFixtureApp.managedBranch?.headVersionId === id, matched.versionId);
+        await translator.evaluate(() => window.__sdFixtureApp.refreshManagedVersions());
+        const joined = translator.locator('.releaseSummaryRow[data-version-id="' + matched.versionId + '"][data-joined="true"]');
+        await joined.waitFor();
+        assert.equal(await teamRow(timestampedTeam.head.id).count(), 1, 'The shared Origin and Team room appears once');
+        assert.equal(await joined.getAttribute('data-team-id'), timestampedTeam.head.id);
+        const toggle = joined.locator('.releaseToggle');
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'The open Team row remains expanded at its new Origin junction');
+        await translator.waitForFunction(() => document.activeElement?.textContent.trim() === 'Open Team workspace');
+        const graph = translator.locator('.releaseBrowserGraph');
+        const junction = graph.locator('circle[data-joined="true"]');
+        const teamNode = graph.locator('circle[data-kind="team"]').first();
+        await junction.waitFor();
+        assert.ok(Number(await junction.getAttribute('cx')) < Number(await teamNode.getAttribute('cx')), 'Origin is left of the Team lane');
+        const joinedKey = await joined.getAttribute('data-release-key'), earlierKey = await earlierRow.getAttribute('data-release-key');
+        const incomingTeam = await graph.locator('path[data-kind="team"]').evaluateAll(paths => paths.map(path => ({
+            edge: JSON.parse(path.dataset.releaseEdge), shape: path.getAttribute('d'),
+        })));
+        assert.ok(incomingTeam.some(path => path.edge[0] === joinedKey && path.edge[2] === earlierKey && /Q/.test(path.shape)),
+            'The promoted junction curves to its actual Team predecessor');
+        const verifyGraph = async () => {
+            await translator.waitForFunction(() => {
+                const graph = document.querySelector('.releaseBrowserGraph');
+                const svg = graph?.querySelector('.releaseGraphOverlay');
+                if (!svg) return false;
+                const top = svg.getBoundingClientRect().top;
+                const anchors = [...graph.querySelectorAll('.releaseSummaryRow [data-release-anchor]')];
+                const nodes = [...svg.querySelectorAll('circle')];
+                return anchors.length > 1 && anchors.every(anchor => {
+                    const rect = anchor.getBoundingClientRect();
+                    const key = anchor.closest('.releaseSummaryRow').dataset.releaseKey;
+                    return nodes.some(node => node.dataset.releaseNode === key && Math.abs(top + node.cy.baseVal.value - rect.top - rect.height / 2) < 1.5);
+                });
+            });
+            const paths = await graph.locator('.releaseGraphOverlay path[data-kind]').evaluateAll(paths => paths.map(path => path.getAttribute('d')));
+            assert.ok(paths.some(path => /[QC]/i.test(path)), 'The two lane history includes a curved connection');
+        };
+        for (const [index, theme] of ['light', 'grey', 'dark', 'modern-dark'].entries()) {
             await translator.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-            await translator.setViewportSize({ width: 1160, height: 850 });
-            const bounds = await translator.locator('.sdTeamLanes').boundingBox();
-            assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 1161, theme + ': both lanes fit the desktop chooser');
+            const width = index % 2 ? 950 : 1440;
+            await translator.setViewportSize({ width, height: 850 });
+            await verifyGraph();
+            await toggle.focus();
+            const wasExpanded = await toggle.getAttribute('aria-expanded') === 'true';
+            await translator.keyboard.press('Enter');
+            assert.equal(await toggle.getAttribute('aria-expanded'), String(!wasExpanded));
+            await verifyGraph();
+            await translator.keyboard.press('Space');
+            assert.equal(await toggle.getAttribute('aria-expanded'), String(wasExpanded));
+            assert.equal(await toggle.evaluate(element => document.activeElement === element), true);
+            const bounds = await graph.boundingBox();
+            assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1, theme + ': both lanes fit the desktop chooser');
         }
+        await translator.setViewportSize({ width: 1440, height: 950 });
+        const joinedDetail = await expand(translator, joined);
+        await joinedDetail.locator('.releaseTeamDetails').waitFor();
+        await verifyGraph();
+        await graph.screenshot({ path: join(directory, 'release-browser-expanded.png') });
         assert.deepEqual(translatorErrors, [], 'No unhandled translator browser errors');
         writeFileSync(join(directory, 'result.json'), JSON.stringify({ published: published.id, serverParses: forbiddenServerParses, errors, diagnostics }, null, 2));
         console.log('SD publication and ZIP reuse, preserved work, recall, and independent team advancement with offline replay passed.');
