@@ -133,6 +133,26 @@ test('a stale assignment cannot reintroduce a filtered Origin or expose its acti
   assert.equal(row(live, 'origin:earlier').team.id, head.id);
 });
 
+test('the Origin rail crosses withdrawn ancestors with either visibility setting', () => {
+  const first = origin('first', null, 1);
+  const older = origin('older', first.id, 2, { status: 'withdrawn' });
+  const newer = origin('newer', older.id, 3, { status: 'withdrawn' });
+  const head = origin('head', newer.id, 4, { isHead: true });
+  const withdrawn = [newer, older];
+  const visible = build([head, ...withdrawn, first], null, [], { scope });
+  assert.deepEqual(visible.map(entry => entry.origin.id), ['head', 'newer', 'older', 'first']);
+  assert.deepEqual(row(visible, 'origin:newer').parents, [parent('origin:older', 'origin', 'origin')]);
+  assert.deepEqual(row(visible, 'origin:older').parents, [parent('origin:first', 'origin', 'origin')]);
+
+  const hidden = build([head, first], null, [], { scope, hiddenWithdrawn: withdrawn });
+  assert.deepEqual(hidden.map(entry => entry.origin.id), ['head', 'first']);
+  for (const rows of [visible, hidden]) {
+    assert.deepEqual(row(rows, 'origin:head').parents, [parent('origin:first', 'origin', 'origin')]);
+    assert.equal(row(rows, 'origin:first').promoted, true);
+  }
+  assert.deepEqual(row(build([head, first], null, [], { scope }), 'origin:head').parents, []);
+});
+
 test('truncated, adopted, or ambiguous parents do not produce inferred forks', () => {
   const first = origin('first', null, 1), second = origin('second', null, 2);
   second.contentGroups[0].teams[0].roomId = 'origin-first';

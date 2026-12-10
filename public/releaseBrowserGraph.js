@@ -63,10 +63,13 @@
     if (!inScope(branch, scope)) branch = null;
     const rows = new Map(), assignments = new Map();
     const catalog = new Map((versions || []).filter(version => version.id && inScope(version, scope)).map(version => [version.id, version]));
+    const hidden = new Map((options.hiddenWithdrawn || []).filter(version => version.id && version.status === 'withdrawn' && inScope(version, scope))
+      .map(version => [version.id, version]));
+    const originById = id => catalog.get(id) || hidden.get(id);
     const current = inScope(branch?.origin, scope) ? branch.origin : null;
     const promoted = new Set();
     const headId = options.headVersionId === undefined ? [...catalog.values()].find(version => version.isHead)?.id : options.headVersionId;
-    for (let id = headId; id && catalog.has(id) && !promoted.has(id); id = catalog.get(id).parentVersionId) promoted.add(id);
+    for (let entry = originById(headId); entry && !promoted.has(entry.id); entry = originById(entry.parentVersionId)) promoted.add(entry.id);
 
     function insert(key, origin, team) {
       const row = { key, origin, team, parents: [], originParentKey: null, teamParentKey: null,
@@ -91,7 +94,7 @@
         }
       }
     }
-    const currentVersion = catalog.get(current?.versionId);
+    const currentVersion = originById(current?.versionId);
     const mayShowCurrent = currentVersion
       ? (currentVersion.status == null || currentVersion.status === 'published') && (!Array.isArray(currentVersion.contentGroups)
         || assignments.get(current.versionId)?.some(assignment => matchesAssignment(assignment, current)))
@@ -118,6 +121,19 @@
     function connect(row, key, kind, parentLane) {
       if (rows.has(key) && !hasPath(rows, key, row.key)) row.parents.push({ key, kind, parentLane });
     }
+    function originParent(origin) {
+      let id = origin.parentVersionId;
+      // A withdrawn pin retains its exact predecessor. The Origin rail
+      // connects through withdrawn ancestors regardless of their visibility.
+      if (origin.status === 'withdrawn') return id;
+      const visited = new Set([origin.id]);
+      while (originById(id)?.status === 'withdrawn') {
+        if (visited.has(id)) return null;
+        visited.add(id);
+        id = originById(id).parentVersionId;
+      }
+      return visited.has(id) ? null : id;
+    }
     function originWithRoom(roomId) {
       const matches = [...assignments].filter(([, list]) => list.some(assignment => assignment.roomId === roomId));
       return matches.length === 1 ? 'origin:' + matches[0][0] : null;
@@ -143,7 +159,10 @@
     }
     for (const row of rows.values()) {
       const { origin, team } = row;
-      if (origin?.parentVersionId) connect(row, 'origin:' + origin.parentVersionId, 'origin', 'origin');
+      if (origin?.parentVersionId) {
+        const id = originParent(origin);
+        if (id) connect(row, 'origin:' + id, 'origin', 'origin');
+      }
       if (!team || team.adoptExisting || team.adoptedExisting) continue;
       if (team.type === 'pending') queuedParent(row);
       else if (team.parentId) connect(row, 'team:' + team.parentId, 'team', 'team');

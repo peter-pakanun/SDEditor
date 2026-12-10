@@ -2,10 +2,9 @@
 (function (root) {
   'use strict';
 
-  const laneX = { origin: 12, team: 32 };
   const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
   const icon = (name, label) => ({ icon: name, label });
-  const nodeLane = row => row.origin ? 'origin' : 'team';
+  const nodeLane = row => row.origin?.status === 'withdrawn' ? 'withdrawn' : row.origin ? 'origin' : 'team';
 
   function successor(row, rows, previous) {
     if (!row) return null;
@@ -20,8 +19,6 @@
 
   function edgePath(from, to, bypass) {
     if (from.x === to.x && !bypass) return `M ${from.x} ${from.y} V ${to.y}`;
-    // Follow the Team rail up to the fork or junction on the Origin rail.
-    if (from.x !== to.x && from.x === laneX.origin) [from, to] = [to, from];
     const bend = Math.sign(to.y - from.y) * Math.min(20, Math.abs(to.y - from.y) / 3);
     const rail = from.x + (bypass ? 6 : 0);
     const start = `M ${from.x} ${from.y}`;
@@ -29,8 +26,9 @@
     return start + leave + ` V ${to.y - bend} Q ${rail} ${to.y} ${to.x} ${to.y}`;
   }
 
-  function geometry(graph, rows) {
+  function geometry(graph, rows, withdrawnWidth = 0) {
     const top = graph.getBoundingClientRect().top + graph.clientTop;
+    const laneX = { withdrawn: 12, origin: 12 + withdrawnWidth, team: 32 + withdrawnWidth };
     const points = new Map(), paths = [], dots = [];
     for (const element of graph.querySelectorAll('[data-release-key]')) {
       const anchor = element.querySelector('[data-release-anchor]');
@@ -51,17 +49,21 @@
       for (const parent of row.parents) {
         const to = points.get(parent.key);
         if (!to) continue;
-        const bypass = dots.some(dot => dot.kind === parent.kind && dot.y > Math.min(from.y, to.y) && dot.y < Math.max(from.y, to.y));
-        let d = edgePath(from, to, bypass);
-        if (parent.kind === 'team' && from.kind === 'origin' && to.kind === 'origin') {
+        const kind = from.kind === 'withdrawn' ? 'withdrawn' : parent.kind;
+        const bypass = dots.some(dot => dot.kind === kind && dot.y > Math.min(from.y, to.y) && dot.y < Math.max(from.y, to.y));
+        let d;
+        if (kind === 'team' && from.kind !== 'team' && to.kind !== 'team') {
           // A single Team import caught up by Origin still has a visible fork
-          // and junction, even when both end points sit on the Origin rail.
+          // and junction, even when neither pin sits on the Team rail.
           const rail = laneX.team + (bypass ? 6 : 0);
           const bend = Math.sign(to.y - from.y) * Math.min(20, Math.abs(to.y - from.y) / 3);
           d = `M ${from.x} ${from.y} Q ${rail} ${from.y} ${rail} ${from.y + bend} V ${to.y - bend} Q ${rail} ${to.y} ${to.x} ${to.y}`;
+        } else {
+          // Follow the Team rail up to a junction with a newer Origin.
+          d = kind === 'team' && from.kind !== 'team' ? edgePath(to, from, bypass) : edgePath(from, to, bypass);
         }
-        paths.push({ key: JSON.stringify([row.key, parent.kind, parent.key]), kind: parent.kind,
-          pending: from.pending || (parent.kind === 'origin' && !row.promoted), d });
+        paths.push({ key: JSON.stringify([row.key, kind, parent.key]), kind,
+          pending: kind === 'withdrawn' || from.pending || (kind === 'origin' && !row.promoted), d });
       }
     }
     return { dots, paths };
@@ -147,13 +149,16 @@
         const team = this.sdTeamBranchVisible;
         const fallbackId = team && this.sdTeamBranch?.origin?.versionId;
         const allowAssignmentOnly = !this.managedBranch && !this.managedVersions.some(version => version.id === fallbackId);
+        const hiddenWithdrawn = this.managedCatalogAccess && !this.managedShowWithdrawn
+          ? this.managedVersions.filter(version => version.status === 'withdrawn') : [];
         return root.SDReleaseBrowserGraph.build(this.managedVisibleVersions, team ? this.sdTeamBranch : null,
-          team ? this.sdTeamCheckpoints : [], { scope: this.sdTeamScope, headVersionId: this.managedBranch?.headVersionId, allowAssignmentOnly });
+          team ? this.sdTeamCheckpoints : [], { scope: this.sdTeamScope, headVersionId: this.managedBranch?.headVersionId, allowAssignmentOnly, hiddenWithdrawn });
       },
+      releaseWithdrawnWidth() { return this.managedShowWithdrawn ? 20 : 0; },
       releaseDisplay() {
         const display = {};
         for (const row of this.releaseRows) display[row.key] = {
-          name: this.releaseName(row), timing: this.releaseTiming(row),
+          name: this.releaseName(row), timing: this.releaseTiming(row), lane: nodeLane(row),
           branchState: this.releaseBranchState(row), versionState: this.releaseVersionState(row),
         };
         return display;
@@ -202,7 +207,7 @@
         if (this._releaseFrame || !this.$refs.releaseGraph) return;
         this._releaseFrame = root.requestAnimationFrame(() => {
           this._releaseFrame = 0;
-          if (this.$refs.releaseGraph) this.releaseGeometry = geometry(this.$refs.releaseGraph, this.releaseRows);
+          if (this.$refs.releaseGraph) this.releaseGeometry = geometry(this.$refs.releaseGraph, this.releaseRows, this.releaseWithdrawnWidth);
         });
       },
       releaseClearOrigin() {
@@ -250,7 +255,9 @@
       releaseVersionState(row) {
         if (row.origin?.status === 'withdrawn') return icon('archive', 'Withdrawn');
         if (row.origin?.status === 'draft') return icon('file-pen-line', 'Draft');
-        if (row.origin && (row.originAssignmentOnly ? row.originAssignment?.ended : this.managedVersionEnded(row.origin))) return icon('folder-lock', 'Ended');
+        if (row.origin && (row.originAssignmentOnly ? row.originAssignment?.ended : this.managedVersionEnded(row.origin))) {
+          return { ...icon('folder-lock', 'Ended'), ended: true };
+        }
         if (row.team?.type === 'pending') {
           const blocked = this.sdTeamDuplicateVersion?.baselineId === row.team.baselineId
             || this.sdTeamSyncConflict && row.team.id === this.sdTeamCheckpoints[0]?.id;

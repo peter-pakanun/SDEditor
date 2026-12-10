@@ -342,6 +342,16 @@ async function run() {
         versions.prepare(upload.upload.id, 'fixture-manager', {}); await versions.idle();
         return versions.publish(upload.upload.id, 'fixture-manager', { expectedHeadId: versions.branch('poe2').head_version_id, overrideUnfinished: true, idempotencyKey: randomUUID() }).version;
       };
+      const endAll = async version => {
+        for (const team of versions.detail(version.id, 'fixture-manager').teams) {
+          versions.collect(version.id, team.language, 'fixture-manager', { format: 'manifest', idempotencyKey: randomUUID() });
+        }
+        await versions.idle();
+      };
+      const oldestZip = new JSZip();
+      oldestZip.file(source.filepath, codec.descEncode({ ...source, translations: { ...source.translations, English: ['Earlier fire damage'] } }));
+      const oldest = await publish(await oldestZip.generateAsync({ type: 'nodebuffer' }), 'Earlier Origin');
+      await endAll(oldest);
       const first = await publish(bytes, 'Protected HEAD'), withdrawals = [];
       manager.on('request', request => { if (new URL(request.url()).pathname.endsWith('/withdraw')) withdrawals.push(request); });
       await manager.evaluate(() => window.__managedFixtureApp.refreshManagedVersions());
@@ -354,14 +364,20 @@ async function run() {
       assert.equal(await manager.locator('.ctUploadDialog').count(), 0, 'The direct action also blocks an open HEAD');
       const firstActions = await versionActions(manager, firstRow);
       assert.equal(await firstActions.getByRole('button', { name: 'Withdraw', exact: true }).isDisabled(), true);
-      for (const language of api.locals.versions.detail(first.id, 'fixture-manager').teams.map(team => team.language)) {
-        versions.collect(first.id, language, 'fixture-manager', { format: 'manifest', idempotencyKey: randomUUID() });
-      }
-      await versions.idle();
+      await endAll(first);
       await manager.evaluate(() => window.__managedFixtureApp.refreshManagedVersions());
       assert.match(await firstRow.locator('.releaseVersionState').getAttribute('aria-label'), /ended/i);
+      const graph = manager.locator('.releaseGraphOverlay');
+      const pin = (version, state = '') => graph.locator(`circle[data-release-node="origin:${version.id}"]${state}`);
+      const pinFilled = target => target.evaluate(element => {
+        const style = getComputedStyle(element);
+        return style.fill === style.stroke;
+      });
+      const endedPin = pin(first, '.ended');
+      await endedPin.waitFor({ state: 'attached' });
       for (const theme of ['light', 'grey', 'dark', 'modern-dark']) {
         await manager.evaluate(theme => { const vm = window.__managedFixtureApp; vm.theme = theme; vm.applyTheme(theme); }, theme);
+        assert.equal(await pinFilled(endedPin), true, 'Ended pin uses its stroke color as its fill in ' + theme);
         const withdraw = firstActions.getByRole('button', { name: 'Withdraw', exact: true });
         assert.equal(await withdraw.isDisabled(), true, 'Ended HEAD remains protected in ' + theme);
         await withdraw.hover(); await manager.getByRole('tooltip').waitFor();
@@ -394,7 +410,9 @@ async function run() {
       assert.equal((await draftRequest).postDataJSON().expectedHeadId, first.id);
       await manager.waitForFunction(() => !window.__managedFixtureApp.ctUploading && window.__managedFixtureApp.ctUploadVersion?.status === 'draft');
       assert.equal(versions.branch('poe2').head_version_id, first.id, 'Saving metadata does not advance HEAD');
+      const draft = await manager.evaluate(() => window.__managedFixtureApp.ctUploadVersion);
       await manager.locator('.ctUploadDialog').getByRole('button', { name: 'Close', exact: true }).click();
+      versions.withdraw(draft.id, 'fixture-manager', { expectedRevision: draft.revision, confirmed: true, idempotencyKey: randomUUID() });
       const successorZip = new JSZip(); successorZip.file(source.filepath, codec.descEncode(source));
       const next = await publish(await successorZip.generateAsync({ type: 'nodebuffer' }), 'Successor HEAD');
       await manager.waitForFunction(() => !window.__managedFixtureApp._managedRefreshPending);
@@ -413,8 +431,42 @@ async function run() {
       assert.equal(withdrawals.length, 1);
       assert.equal(versions.branch('poe2').head_version_id, next.id);
       assert.equal(versions.version(first.id, 'fixture-manager').status, 'withdrawn');
+      const showWithdrawn = manager.getByRole('checkbox', { name: 'Show withdrawn' });
+      const withdrawnPin = pin(first, '[data-kind="withdrawn"]');
+      const edge = (version, kind, parent) => graph.locator(`path[data-kind="${kind}"][data-release-edge='${JSON.stringify(['origin:' + version.id, kind, 'origin:' + parent.id])}']`);
+      const originEdge = edge(next, 'origin', oldest);
+      const checkOriginRail = async () => {
+        await originEdge.waitFor({ state: 'attached' });
+        const originX = await pin(next).getAttribute('cx');
+        assert.equal(await pin(oldest).getAttribute('cx'), originX, 'Active Origin pins use the same rail');
+        assert.match(await originEdge.getAttribute('d'), new RegExp(`^M ${originX} [\\d.]+ V [\\d.]+$`), 'The active Origin edge is vertical across the withdrawn release');
+        return Number(originX);
+      };
+      assert.equal(await showWithdrawn.isChecked(), false);
+      await firstRow.waitFor({ state: 'hidden' });
+      const baseOriginX = await checkOriginRail();
+      assert.equal(await pinFilled(pin(next)), false, 'An open Origin pin is hollow');
+      await showWithdrawn.check();
+      await firstRow.waitFor();
+      await withdrawnPin.waitFor({ state: 'attached' });
+      const originX = await checkOriginRail();
+      assert.ok(originX > baseOriginX, 'Show withdrawn reserves a lane on the left');
+      assert.ok(Number(await withdrawnPin.getAttribute('cx')) < originX, 'The withdrawn pin uses the left lane');
+      const withdrawnEdge = edge(first, 'withdrawn', oldest);
+      assert.notEqual(await withdrawnEdge.evaluate(element => getComputedStyle(element).strokeDasharray), 'none', 'The withdrawn edge is dashed');
+      await showWithdrawn.uncheck();
+      await withdrawnPin.waitFor({ state: 'detached' });
+      assert.equal(await checkOriginRail(), baseOriginX, 'Hiding withdrawn versions collapses the left lane');
       assert.deepEqual(failures, [], 'Browser script errors');
-      console.log(JSON.stringify({ status: 'PASS', headLifecycleOnly: true, results: ['Open HEAD blocks the next upload and Ended HEAD enables it', 'The disabled predecessor field shows the captured HEAD name in all four desktop themes; metadata creation sends its expected ID', 'Open and Ended HEAD withdrawal disabled with explanatory tooltips in all four desktop themes', 'Compact keyboard actions protect HEAD; direct handler sends no request', 'Publishing a successor enables the older version withdrawal; cancellation and confirmation preserve HEAD'] }, null, 2));
+      console.log(JSON.stringify({ status: 'PASS', headLifecycleOnly: true, results: [
+        'Open HEAD blocks the next upload and Ended HEAD enables it',
+        'The disabled predecessor field shows the captured HEAD name in all four desktop themes; metadata creation sends its expected ID',
+        'Open and Ended HEAD withdrawal disabled with explanatory tooltips in all four desktop themes',
+        'Compact keyboard actions protect HEAD; direct handler sends no request',
+        'Publishing a successor enables the older version withdrawal; cancellation and confirmation preserve HEAD',
+        'The withdrawn pin moves into a dedicated left lane and the active Origin rail stays straight',
+        'Ended pins are filled in all four desktop themes and the open pin is hollow',
+      ] }, null, 2));
       return;
     }
     await bootstrap(translator, 'thai'); await importOffline(translator);

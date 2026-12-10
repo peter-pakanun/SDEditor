@@ -397,10 +397,13 @@
               <button v-if="request.payload.kind !== 'promotion'" @click="ctCancelPublication(request)" :disabled="managedVersionBusy || ctUploading || !managedOnlineAvailable">Cancel publication</button>
             </article>
           </div>
-          <div v-if="releaseRows.length" class="releaseBrowserGraph" ref="releaseGraph" v-release-graph>
+          <div v-if="releaseRows.length" class="releaseBrowserGraph" ref="releaseGraph" v-release-graph
+            :style="{ '--release-withdrawn-width': releaseWithdrawnWidth + 'px' }">
             <svg class="releaseGraphOverlay" aria-hidden="true" focusable="false">
               <path v-for="path in releaseGeometry.paths" :key="path.key" :d="path.d" :class="[path.kind, { pending: path.pending }]" :data-release-edge="path.key" :data-kind="path.kind" :data-pending="path.pending || undefined"></path>
-              <circle v-for="dot in releaseGeometry.dots" :key="dot.key" :cx="dot.x" :cy="dot.y" :r="dot.joined ? 5.5 : 4" :class="[dot.kind, { joined: dot.joined, pending: dot.pending }]" :data-release-node="dot.key" :data-kind="dot.kind" :data-joined="dot.joined || undefined" :data-pending="dot.pending || undefined"></circle>
+              <circle v-for="dot in releaseGeometry.dots" :key="dot.key" :cx="dot.x" :cy="dot.y" :r="dot.joined ? 5.5 : 4"
+                :class="[dot.kind, { joined: dot.joined, pending: dot.pending, ended: releaseDisplay[dot.key]?.versionState.ended }]"
+                :data-release-node="dot.key" :data-kind="dot.kind" :data-joined="dot.joined || undefined" :data-pending="dot.pending || undefined"></circle>
             </svg>
             <table class="versionTable onlineVersionTable releaseTable" aria-label="Version history">
               <colgroup><col class="releaseBranchCol"><col class="releaseIconCol"><col><col class="releaseTimingCol"><col class="releaseIconCol"><col class="releaseToggleCol"></colgroup>
@@ -411,7 +414,7 @@
               </tr></thead>
               <tbody><template v-for="row in releaseRows" :key="row.key">
                 <tr class="releaseSummaryRow" :data-release-key="row.key" :data-version-id="row.origin?.id" :data-team-id="row.team?.id"
-                    :data-lane="row.origin ? 'origin' : 'team'" :data-joined="row.origin && row.team ? true : undefined" :data-pending="row.team?.type === 'pending' || undefined"
+                    :data-lane="releaseDisplay[row.key].lane" :data-joined="row.origin && row.team ? true : undefined" :data-pending="row.team?.type === 'pending' || undefined"
                     :class="{ selected: releaseExpandedKey === row.key }" @click="releaseToggle(row)">
                   <td class="releaseGraphCell"><span data-release-anchor class="releaseBranch" :class="row.origin ? 'origin' : 'team'"><release-icon :name="row.origin && row.team ? 'git-merge' : 'git-branch'"></release-icon>{{ row.origin && row.team ? 'Origin + Team' : row.origin ? 'Origin' : 'Team' }}</span></td>
                   <td class="releaseIconCell"><span v-if="releaseDisplay[row.key].branchState" class="releaseBranchState" tabindex="0" role="img" v-tooltip="releaseDisplay[row.key].branchState.label" :aria-label="releaseDisplay[row.key].branchState.label"><release-icon :name="releaseDisplay[row.key].branchState.icon"></release-icon></span></td>
