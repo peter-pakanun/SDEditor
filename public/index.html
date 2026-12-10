@@ -415,7 +415,11 @@
                     :class="{ selected: releaseExpandedKey === row.key }" @click="releaseToggle(row)">
                   <td class="releaseGraphCell"><span data-release-anchor class="releaseBranch" :class="row.origin ? 'origin' : 'team'"><release-icon :name="row.origin && row.team ? 'git-merge' : 'git-branch'"></release-icon>{{ row.origin && row.team ? 'Origin + Team' : row.origin ? 'Origin' : 'Team' }}</span></td>
                   <td class="releaseIconCell"><span v-if="releaseDisplay[row.key].branchState" class="releaseBranchState" tabindex="0" role="img" v-tooltip="releaseDisplay[row.key].branchState.label" :aria-label="releaseDisplay[row.key].branchState.label"><release-icon :name="releaseDisplay[row.key].branchState.icon"></release-icon></span></td>
-                  <td class="releaseName"><strong>{{ releaseDisplay[row.key].name }}</strong></td>
+                  <td class="releaseName">
+                    <release-team-name v-if="!row.origin && row.team" :node="row.team" :name="releaseDisplay[row.key].name"
+                      :disabled="!managedOnlineAvailable" :rename="sdTeamRename"></release-team-name>
+                    <strong v-else>{{ releaseDisplay[row.key].name }}</strong>
+                  </td>
                   <td class="releaseTiming"><time v-if="releaseDisplay[row.key].timing?.instant" :datetime="releaseDisplay[row.key].timing.instant" tabindex="0" v-tooltip="releaseDisplay[row.key].timing.title" :aria-label="releaseDisplay[row.key].timing.title">{{ releaseDisplay[row.key].timing.text }}</time><span v-else-if="releaseDisplay[row.key].timing" v-tooltip="releaseDisplay[row.key].timing.title">{{ releaseDisplay[row.key].timing.text }}</span><span v-else>—</span></td>
                   <td class="releaseIconCell"><span v-if="releaseDisplay[row.key].versionState" class="releaseVersionState" tabindex="0" role="img" v-tooltip="releaseDisplay[row.key].versionState.label" :aria-label="releaseDisplay[row.key].versionState.label"><release-icon :name="releaseDisplay[row.key].versionState.icon"></release-icon></span></td>
                   <td class="releaseIconCell"><button type="button" class="releaseToggle" :disabled="releaseToggleBusy" :aria-label="(releaseExpandedKey === row.key ? 'Collapse ' : 'Expand ') + releaseDisplay[row.key].name" :aria-expanded="releaseExpandedKey === row.key" :aria-controls="'release-detail-' + row.key" @click.stop="releaseToggle(row)"><release-icon name="chevron-down"></release-icon></button></td>
@@ -463,7 +467,8 @@
                     <div class="versionActions"><button type="button" @click="sdTeamOpenVersion(row.originAssignment)" :disabled="sdTeamBusy || managedVersionBusy">Open Origin workspace</button><span v-if="sdTeamNodeActive(row.originAssignment)" class="versionMuted">Open here</span></div>
                   </section>
                   <section v-if="row.team" class="releaseTeamDetails" aria-label="Team version details">
-                    <h3 v-if="row.origin">Team · {{ sdTeamNodeName(row.team) }}</h3>
+                    <release-team-name v-if="row.origin" heading :node="row.team" :name="sdTeamNodeName(row.team)"
+                      :disabled="!managedOnlineAvailable" :rename="sdTeamRename"></release-team-name>
                     <dl class="releaseFacts">
                       <template v-if="releaseTeamParentName(row)"><dt>From</dt><dd>{{ releaseTeamParentName(row) }}</dd></template>
                       <template v-for="date in sdTeamNodeDates(row.team)" :key="date.label"><dt>{{ date.label }}</dt><dd><time :datetime="date.instant">{{ managedFormatDate(date.instant) }}</time></dd></template>

@@ -67,12 +67,68 @@
     return { dots, paths };
   }
 
+  const ReleaseIcon = {
+    props: { name: { type: String, required: true } },
+    template: '<svg class="releaseIcon" aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use :href="\'vendor/release-icons.svg#\' + name"></use></svg>',
+  };
+
+  const ReleaseTeamName = {
+    components: { ReleaseIcon },
+    props: { node: Object, name: String, heading: Boolean, disabled: Boolean, rename: Function },
+    data: () => ({ editing: false, saving: false, draft: '', error: '', nameRevision: 0 }),
+    methods: {
+      start() {
+        this.draft = this.name;
+        this.nameRevision = this.node.nameRevision;
+        this.error = '';
+        this.editing = true;
+        this.$nextTick(() => {
+          this.$refs.input?.focus();
+          this.$refs.input?.select();
+        });
+      },
+      finish() {
+        if (this.saving) return;
+        this.editing = false;
+        this.$nextTick(() => this.$refs.pencil?.focus({ preventScroll: true }));
+      },
+      async save() {
+        if (this.saving || this.disabled) return;
+        const name = this.draft.trim();
+        if (name === this.name && this.nameRevision === this.node.nameRevision) return this.finish();
+        this.saving = true;
+        try {
+          await this.rename(this.node.id, name, this.nameRevision);
+          this.saving = false;
+          this.finish();
+        } catch (error) {
+          this.saving = false;
+          this.error = error.message || String(error);
+          this.$nextTick(() => this.$refs.input?.focus({ preventScroll: true }));
+        }
+      },
+    },
+    template: `
+      <div v-if="!editing" class="releaseNameLine">
+        <component :is="heading ? 'h3' : 'strong'">{{ heading ? 'Team · ' : '' }}{{ name }}</component>
+        <button v-if="node.type === 'team' && Number.isInteger(node.nameRevision)" type="button" ref="pencil"
+          class="releaseRename" :disabled="disabled" :aria-label="'Rename team version ' + name" title="Rename team version"
+          @click.stop="start"><release-icon name="pencil"></release-icon></button>
+      </div>
+      <form v-else class="releaseNameEditor" @click.stop @submit.prevent="save" @keydown.esc.stop.prevent="finish">
+        <div class="releaseNameLine">
+          <input ref="input" v-model="draft" type="text" maxlength="120" aria-label="Team version name" :readonly="saving">
+          <button type="submit" :disabled="saving || disabled">Save</button>
+          <button type="button" :disabled="saving" @click="finish">Cancel</button>
+        </div>
+        <small v-if="error" class="releaseNameError" role="alert">{{ error }}</small>
+      </form>`,
+  };
+
   const mixin = {
     components: {
-      ReleaseIcon: {
-        props: { name: { type: String, required: true } },
-        template: '<svg class="releaseIcon" aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use :href="\'vendor/release-icons.svg#\' + name"></use></svg>',
-      },
+      ReleaseIcon,
+      ReleaseTeamName,
     },
     directives: {
       releaseGraph: {
@@ -172,8 +228,9 @@
       },
       releaseName(row) { return row.origin?.name || this.sdTeamNodeName(row.team); },
       releaseTeamParentName(row) {
-        const parent = row.teamParentKey && this.releaseRows.find(candidate => candidate.key === row.teamParentKey);
-        if (parent) return this.releaseName(parent);
+        const edge = row.parents.find(parent => parent.kind === 'team');
+        const parent = edge && this.releaseRows.find(candidate => candidate.key === edge.key);
+        if (parent) return edge.parentLane === 'team' && parent.team ? this.sdTeamNodeName(parent.team) : this.releaseName(parent);
         const node = row.team;
         if (node.adoptedExisting || node.adoptExisting) return 'Independent import';
         if (node.parentId || node.parentHeadId) return 'Team entry ' + (node.parentId || node.parentHeadId);

@@ -121,8 +121,8 @@
 .releaseGraphOverlay circle.joined { fill: var(--release-team); stroke-width: 2.5; }
 .releaseGraphOverlay path.pending { stroke-dasharray: 4 4; }
 .releaseGraphOverlay circle.pending { stroke-dasharray: 3 2; }
-.releaseTable { table-layout: fixed; }
-.releaseBranchCol { width: 156px; }
+/* Keep this column at the intrinsic width of its longest branch label. */
+.releaseBranchCol { width: 1px; }
 .releaseIconCol { width: 33px; }
 .releaseTimingCol { width: min(25%, 15rem); }
 .releaseToggleCol { width: 38px; }
@@ -132,15 +132,22 @@
 .releaseBranch { display: inline-flex; align-items: center; gap: 5px; vertical-align: middle; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .releaseBranch svg { width: 15px; height: 15px; }
 .releaseName { overflow-wrap: anywhere; }
+.releaseNameLine { display: flex; align-items: center; gap: 6px; }
+.releaseNameLine > :first-child { flex: 1; min-width: 0; }
+.releaseTeamDetails > .releaseNameLine, .releaseTeamDetails > .releaseNameEditor { margin-bottom: 8px; }
+.releaseTeamDetails .releaseNameLine > h3 { margin: 0; overflow-wrap: anywhere; }
+.releaseNameEditor input { padding: 5px 7px; border: 1px solid var(--ui-border); border-radius: 5px; background: var(--color-element-alt); color: var(--color-font); font: inherit; }
+.releaseNameEditor button { padding: 4px 6px; }
+.releaseNameEditor .releaseNameError { color: var(--ui-error); }
 .releaseTiming { color: var(--ui-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .releaseIconCell { text-align: center; }
 .releaseBranchState, .releaseVersionState { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; color: var(--ui-muted); }
 .releaseBranchState { color: var(--ui-accent); }
 .releaseBranchState svg, .releaseVersionState svg { width: 17px; height: 17px; }
-.versionPanel .releaseToggle { display: inline-grid; place-items: center; padding: 3px; height: 25px; width: 25px; background: transparent; border-color: transparent; color: var(--ui-muted); }
-.releaseToggle svg { width: 16px; height: 16px; }
+.versionPanel :is(.releaseToggle, .releaseRename) { display: inline-grid; place-items: center; flex: none; padding: 3px; height: 25px; width: 25px; background: transparent; border-color: transparent; color: var(--ui-muted); }
+.releaseToggle svg, .releaseRename svg { width: 16px; height: 16px; }
 .releaseToggle[aria-expanded="true"] svg { transform: rotate(180deg); }
-.releaseToggle:hover, .releaseSummaryRow:focus-within .releaseToggle { color: var(--ui-accent); }
+.releaseToggle:hover, .releaseRename:hover, .releaseSummaryRow:focus-within .releaseToggle { color: var(--ui-accent); }
 .releaseDetailRow > td { padding: 14px 10px 18px 49px; }
 .versionCatalog table.releaseTable:not(#table) > tbody > .releaseDetailRow,
 .versionCatalog table.releaseTable:not(#table) > tbody > .releaseDetailRow:hover { background: var(--color-element); }
@@ -167,8 +174,6 @@
 .sdTeamOriginals li button { flex: none; }
 @media (max-width: 1050px) { .versionChooserColumns { grid-template-columns: minmax(0, 1fr); } .versionCatalog { padding: 18px; } .versionCatalogHeader, .versionPanelHeading { flex-wrap: wrap; } }
 @media (max-width: 720px) {
-  .releaseBranchCol { width: 136px; }
   .releaseIconCol { width: 25px; }
-  .releaseBranch { white-space: normal; }
   .releaseIconCell { padding-left: 2px; padding-right: 2px; }
 }

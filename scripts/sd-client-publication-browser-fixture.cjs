@@ -410,10 +410,33 @@ async function run() {
                 duplicateWrites.push(request.method() + ' ' + pathname);
             }
         };
-        translator.on('request', trackDuplicateWrites);
         await translator.evaluate(() => window.__sdFixtureApp.showVersionChooser());
         const teamRow = id => translator.locator('.releaseSummaryRow[data-team-id="' + id + '"]');
         const earlierRow = teamRow(earlierTeam.id);
+        const defaultName = 'ZIP ' + team10Archive.zipHash.slice(0, 12);
+        const pencil = earlierRow.locator('.releaseRename');
+        const nameInput = earlierRow.getByRole('textbox', { name: 'Team version name' });
+        assert.equal(await pencil.getAttribute('aria-label'), 'Rename team version ' + defaultName);
+        assert.equal(await pencil.locator('use').getAttribute('href'), 'vendor/release-icons.svg#pencil');
+        await pencil.click();
+        assert.equal(await earlierRow.locator('.releaseToggle').getAttribute('aria-expanded'), 'false');
+        assert.equal(await nameInput.inputValue(), defaultName);
+        await nameInput.fill('Thai review ZIP');
+        await nameInput.press('Enter');
+        await earlierRow.getByText('Thai review ZIP', { exact: true }).waitFor();
+        assert.equal(content.sdTeamBranches.get(teamScope, 'fixture-admin').history.find(node => node.id === earlierTeam.id).name, 'Thai review ZIP');
+        await translator.evaluate(() => window.__sdFixtureApp.sdTeamRefresh());
+        assert.equal(await earlierRow.locator('.releaseName strong').innerText(), 'Thai review ZIP');
+        await pencil.click();
+        await nameInput.fill('Cancelled name');
+        await nameInput.press('Escape');
+        assert.equal(await earlierRow.locator('.releaseName strong').innerText(), 'Thai review ZIP');
+        assert.equal(await pencil.evaluate(element => element === document.activeElement), true);
+        await pencil.click();
+        await nameInput.fill('');
+        await earlierRow.getByRole('button', { name: 'Save', exact: true }).click();
+        await earlierRow.getByText(defaultName, { exact: true }).waitFor();
+        translator.on('request', trackDuplicateWrites);
         const earlierDetails = await expand(translator, earlierRow);
         const earlierDates = earlierDetails.locator('.releaseTeamDetails .releaseFacts');
         const edited = earlierDates.locator('dt:text-is("Last edited") + dd time');
@@ -563,10 +586,20 @@ async function run() {
             assert.equal(await toggle.evaluate(element => document.activeElement === element), true);
             const bounds = await graph.boundingBox();
             assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1, theme + ': both lanes fit the desktop chooser');
+            const extraWidth = await joined.locator('.releaseGraphCell').evaluate(cell => {
+                const label = cell.querySelector('.releaseBranch');
+                return cell.getBoundingClientRect().right - label.getBoundingClientRect().right - parseFloat(getComputedStyle(cell).paddingRight);
+            });
+            assert.ok(Math.abs(extraWidth) < 2, theme + ': the Branch column fits the widest visible label');
         }
         await translator.setViewportSize({ width: 1440, height: 950 });
         const joinedDetail = await expand(translator, joined);
-        await joinedDetail.locator('.releaseTeamDetails').waitFor();
+        const joinedTeam = joinedDetail.locator('.releaseTeamDetails');
+        await joinedTeam.locator('.releaseRename').click();
+        await joinedTeam.getByRole('textbox', { name: 'Team version name' }).fill('Current Thai ZIP');
+        await joinedTeam.getByRole('button', { name: 'Save', exact: true }).click();
+        await joinedTeam.getByRole('heading', { name: 'Team · Current Thai ZIP', exact: true }).waitFor();
+        assert.equal(await joined.locator('.releaseName strong').innerText(), 'Fixture matching team version');
         await verifyGraph();
         await graph.screenshot({ path: join(directory, 'release-browser-expanded.png') });
         assert.deepEqual(translatorErrors, [], 'No unhandled translator browser errors');

@@ -65,6 +65,17 @@
       ...(branch?.origin ? [{ ...branch.origin, id: 'origin:' + branch.origin.versionId, type: 'origin' }] : [])];
   }
 
+  function retainTeamNames(branch, current) {
+    if (!current?.history?.length) return branch;
+    const entries = new Map(current.history.map(node => [node.id, node]));
+    const retain = node => {
+      const previous = entries.get(node?.id);
+      return previous?.nameRevision > (node?.nameRevision ?? -1)
+        ? { ...node, name: previous.name, nameRevision: previous.nameRevision } : node;
+    };
+    return { ...branch, head: retain(branch.head), history: branch.history?.map(retain) };
+  }
+
   const mixin = {
     data: () => ({ sdTeamBranch: null, sdTeamPolicy: null, sdTeamCheckpoints: [], sdTeamOriginals: [], sdTeamOriginalsCursor: null,
       sdTeamOriginalsLoaded: false, sdTeamOriginalsBusy: false, sdTeamBusy: false, sdTeamActionError: '', sdTeamSyncError: '',
@@ -179,9 +190,9 @@
           if (policy?.statDescriptionTeamBranches !== BRANCH_POLICY) return;
           const branch = await client.request(branchPath(scope), { signal });
           if (!current()) return;
-          this.sdTeamBranch = branch;
+          this.sdTeamBranch = retainTeamNames(branch, this.sdTeamBranch);
           this.sdTeamCatalogError = '';
-          await root.OfflineStore?.putSDTeamBranchView?.(scope, { branch, policy });
+          await root.OfflineStore?.putSDTeamBranchView?.(scope, { branch: copy(this.sdTeamBranch), policy });
           if (!current()) return;
           this.sdTeamDrain();
           if (this.sdTeamLinkedSaveKey) this.sdTeamMaybeReconcile(this.sdTeamLinkedSaveKey);
@@ -301,7 +312,7 @@
           let state = await client.request(branchPath(scope), { signal });
           for (const checkpoint of checkpoints) {
             if (!current()) return;
-            this.sdTeamBranch = state;
+            this.sdTeamBranch = retainTeamNames(state, this.sdTeamBranch);
             let body = checkpoint.advanceBody, remoteChanged = false;
             let mergedIntoOrigin = false;
             try {
@@ -340,7 +351,7 @@
               }
               state = await client.request(branchPath(scope), { signal });
               if (!current()) return;
-              this.sdTeamBranch = state;
+              this.sdTeamBranch = retainTeamNames(state, this.sdTeamBranch);
               duplicate = historicalVersion(state, checkpoint.baselineId);
               if (duplicate || error.code === 'SD_TEAM_VERSION_EXISTS') throw duplicateAdvance();
               const target = predecessor(state);
@@ -372,11 +383,12 @@
               }
             }
             if (!current()) return;
+            state = retainTeamNames(state, this.sdTeamBranch);
             await root.OfflineStore.putSDTeamBranchView(scope, { branch: state, policy: copy(this.sdTeamPolicy) });
             if (!current()) return;
             await root.OfflineStore.ackSDTeamBranchCheckpoint(scope, checkpoint.id);
             if (!current()) return;
-            this.sdTeamBranch = state;
+            this.sdTeamBranch = retainTeamNames(state, this.sdTeamBranch);
             this.sdTeamCheckpoints = this.sdTeamCheckpoints.filter(item => item.id !== checkpoint.id);
           }
           this.sdTeamSyncError = '';
@@ -536,9 +548,28 @@
         } finally { roomClient.disconnect(); }
       },
       sdTeamNodeName(node) {
-        return node?.name || this.localVersions.find(version => version.sourceHash === node?.baselineId)?.name
-          || this.sdTeamOriginals.find(original => original.zipHash === node?.zipHash)?.releaseName
-          || 'ZIP ' + String(node?.zipHash || node?.baselineId || '').slice(0, 12);
+        return node?.name || 'ZIP ' + String(node?.zipHash || node?.baselineId || '').slice(0, 12);
+      },
+      async sdTeamRename(entryId, name, expectedNameRevision) {
+        const { scope, client, signal, current } = this.sdTeamRequestContext();
+        if (!scope || !client || root.navigator?.onLine === false) throw new Error('Connect to rename this team version.');
+        const apply = async metadata => {
+          if (!current() || !this.sdTeamBranch || metadata?.entryId !== entryId) return;
+          for (const node of [this.sdTeamBranch.head, ...this.sdTeamBranch.history]) {
+            if (node?.id === entryId && node.nameRevision < metadata.nameRevision) {
+              Object.assign(node, { name: metadata.name, nameRevision: metadata.nameRevision });
+            }
+          }
+          await root.OfflineStore.putSDTeamBranchView(scope, copy({ branch: this.sdTeamBranch, policy: this.sdTeamPolicy }));
+        };
+        try {
+          const metadata = await client.request('/v1/sd-team-branch/name', { method: 'PATCH', signal,
+            body: { ...branchFields(scope), entryId, name, expectedNameRevision } });
+          await apply(metadata);
+        } catch (error) {
+          if (error.code === 'SD_TEAM_NAME_CHANGED') await apply(error.current);
+          throw error;
+        }
       },
       sdTeamNodeDates(node) {
         const dates = [];
@@ -715,7 +746,7 @@
           if (!current()) return;
           const knownParent = predecessor(branch);
           if (!parentCheckpoint && knownParent?.baselineId && knownParent.baselineId !== parentBaselineId) {
-            this.sdTeamBranch = branch;
+            this.sdTeamBranch = retainTeamNames(branch, this.sdTeamBranch);
             throw new Error('The team head changed. Open the working version and choose its next source.');
           }
           const parentRoom = this._collaboration?.room?.();
@@ -768,11 +799,11 @@
             expectedLinkRevision: link.revision, idempotencyKey: root.crypto.randomUUID() };
           const branch = await client.request('/v1/sd-team-branch/link', { method: 'POST', body, signal });
           if (!current()) return;
-          this.sdTeamBranch = branch;
+          this.sdTeamBranch = retainTeamNames(branch, this.sdTeamBranch);
           this.sdTeamReconcileResult = null;
           this.sdTeamActionError = '';
           this._sdTeamCheckedSequences = null;
-          await root.OfflineStore.putSDTeamBranchView(scope, { branch, policy: copy(this.sdTeamPolicy) });
+          await root.OfflineStore.putSDTeamBranchView(scope, copy({ branch: this.sdTeamBranch, policy: this.sdTeamPolicy }));
         } catch (error) { if (current()) this.sdTeamActionError = error.message || String(error); }
         finally {
           if (current()) {
@@ -795,7 +826,7 @@
           if (!body) {
             const branch = await client.request(branchPath(scope), { signal });
             if (!current()) return;
-            this.sdTeamBranch = branch;
+            this.sdTeamBranch = retainTeamNames(branch, this.sdTeamBranch);
             entry = [branch.head, ...(branch.history || [])].find(node => node?.id === entryId);
             link = entry?.link || (entry?.id === branch.head?.id ? branch.link : null);
             linked = link?.linked || (entry?.id === branch.head?.id ? branch.linked : null);

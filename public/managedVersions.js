@@ -165,7 +165,9 @@
       },
       managedStatusName() {
         const currentLocalName = this.localDescs?.sourceHash === this.sourceIdentity ? this.localDescs.versionName : '';
-        return this.managedActiveVersion?.name || this.managedStatusLocalVersion?.name || currentLocalName
+        const teamName = this.sdTeamScope && !this.activeContentGroup
+          ? this.sdTeamBranch?.history?.find(node => node.baselineId === this.sourceIdentity)?.name : '';
+        return this.managedActiveVersion?.name || teamName || this.managedStatusLocalVersion?.name || currentLocalName
           || this.collaborationShortVersion || (this.sourceIdentity || '').slice(0, 12);
       },
       managedStatusReminder() {
