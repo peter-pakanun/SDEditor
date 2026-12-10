@@ -21,12 +21,29 @@
     <header class="intro">
       <h1>Privacy policy</h1>
       <p>Peter Pakanun operates Patch translator. This policy covers the Sheets add-on and its optional SDE dictionary connection.</p>
+      <p>Last updated <time datetime="2026-12-09">9 December 2026</time></p>
     </header>
     <section aria-labelledby="spreadsheet">
       <h2 id="spreadsheet">Spreadsheet access</h2>
       <p>Google Apps Script reads the open spreadsheet to identify the active tab and cell, find the English and translation columns, and load eligible rows. When you save, Apps Script receives the translation and the captured row details. It checks the destination and current cell contents, then writes the translation and its workflow color to that spreadsheet. Google Sheets sharing settings govern who can see the saved translation.</p>
       <p>Apps Script user properties retain your translation language, tab settings, and a randomly generated identifier. The sidebar uses that identifier to keep your imports and pending saves associated with your account.</p>
-      <p>Patch translator uses Google user data for the spreadsheet and import features described here. Its use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+    </section>
+    <section aria-labelledby="sharing">
+      <h2 id="sharing">Who receives your Google user data</h2>
+      <ul>
+        <li><strong>Google and your browser.</strong> Google Sheets and Apps Script process spreadsheet identifiers, tab names, cell values, workflow colors and settings to run the sidebar. Apps Script returns the rows and lookup entries you use to your browser. Google may log technical errors for authorized project maintainers to troubleshoot.</li>
+        <li><strong>People who can view the spreadsheet</strong> can see translations and colors you save, according to the file’s existing sharing permissions. The add-on does not change those permissions.</li>
+        <li><strong>SDE.</strong> Optional dictionary sync sends your language selection and connection details to SDE. It does not send cell contents, drafts, imported names or Google access tokens. On installations that offer approval requests, the sidebar can prefill the SDE approval form in your browser with the spreadsheet title and link. You can edit or remove both before submitting. SDE administrators receive the details you submit, your SDE account identity and the sidebar’s web address to review the installation.</li>
+        <li><strong>SheetJS</strong> receives a request for the Excel reader, including your IP address and browser headers. The add-on does not send SheetJS your files or Google spreadsheet data.</li>
+        <li><strong>Support.</strong> If you email Peter Pakanun, he receives the information you include to investigate your request. Please omit confidential spreadsheet text.</li>
+      </ul>
+      <p>Patch translator does not sell Google user data or share it for advertising, data brokerage or AI model training. These limits also apply to derived, aggregated and anonymized data. We use and disclose Google user data only for the purposes described in this policy, in accordance with the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+    </section>
+    <section aria-labelledby="protection">
+      <h2 id="protection">How we protect sensitive Google user data</h2>
+      <p>HTTPS encrypts data in transit between your browser and Google’s services and between your browser and SDE. Google authorization limits spreadsheet access to the current file. Apps Script keeps settings separate for each Google account. The sidebar uses an account-specific identifier for local lookups and ties queued saves to both the account and the spreadsheet.</p>
+      <p>Before writing a queued translation, the add-on checks the account, spreadsheet, destination cell and current row contents. If it detects a conflicting change, it stops the save and keeps the draft for review.</p>
+      <p>The browser checks the downloaded Excel reader against an expected cryptographic hash before running it. For optional dictionary sync, the sidebar validates the connection window and its web address. SDE restricts each revocable permission to read-only access for one language from the approved sidebar address.</p>
     </section>
     <section aria-labelledby="browser-data">
       <h2 id="browser-data">Imports and drafts in your browser</h2>
