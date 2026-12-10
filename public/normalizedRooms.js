@@ -270,12 +270,15 @@
       for (const path of selected.paths) {
         const shared = room.shared[path], desc = descriptions.get(path), staged = workspace?.staged?.[room.identity.language]?.[path];
         if (shared) room.local[path] = copy(shared);
-        if (staged && !pending.has(path)) room.local[path] = { ...(shared || { filepath: path, revision: 0 }),
-          translations: copy(staged.translations), needsReview: false, trackedForExport: true,
-          ...(staged.sourceCarry ? { sourceCarry: copy(staged.sourceCarry) } : {}) };
+        if (staged && !pending.has(path)) {
+          room.local[path] = { ...(shared || { filepath: path, revision: 0 }),
+            translations: copy(staged.translations), needsReview: false, trackedForExport: true };
+          delete room.local[path].stagingReset;
+          if (staged.sourceCarry) room.local[path].sourceCarry = copy(staged.sourceCarry);
+          else delete room.local[path].sourceCarry;
+        }
         else if (!shared && staged) room.local[path] = { filepath: path, translations: copy(staged.translations), revision: 0, needsReview: false, trackedForExport: true,
           ...(staged.sourceCarry ? { sourceCarry: copy(staged.sourceCarry) } : {}) };
-        if (staged && !pending.has(path) && !staged.sourceCarry) delete room.local[path].sourceCarry;
         if (!room.local[path] && desc && room.mode !== 'sparse') room.local[path] = P.fileState({ filepath: path,
           translations: desc.translations?.[room.identity.language] || [], revision: 0 }, desc.translations?.English?.length);
       }
@@ -285,7 +288,7 @@
         // immutable ZIP can still contain its preserved excess translations.
         const shared = room.local[path] || (desc && P.fileState({ filepath: path,
           translations: desc.translations?.[room.identity.language] || [], revision: 0 }, desc.translations?.English?.length));
-        room.local[path] = shared ? P.mergeFile(entry.base, entry.yours, shared).file : copy(entry.yours);
+        room.local[path] = shared ? P.mergeFile(entry.base, entry.yours, shared, desc, room.identity.language).file : copy(entry.yours);
         if (shared?.stagingReset && operation.kind !== 'join' && !operation.resetStaging) {
           room.local[path].trackedForExport = true; delete room.local[path].stagingReset;
         }

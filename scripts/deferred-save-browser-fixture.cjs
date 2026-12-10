@@ -434,7 +434,7 @@ async function run() {
     await inlineField(first).fill('Unrelated row remains editable');
     await inlineField(first).fill('Inline queued translation');
     assert.equal(await page.evaluate(() => window.__deferredSaveApp.flushEditorDraft()), true);
-    const reviewBanner = page.locator('[role="alert"]').filter({ hasText: 'The committed translation or local draft changed' });
+    const reviewBanner = page.locator('[role="alert"]').filter({ hasText: 'Fixture committed base changed before draft staging.' });
     await reviewBanner.getByRole('button', { name: 'Review retained edits', exact: true }).click();
     await page.getByRole('dialog', { name: 'Retained edits', exact: true }).waitFor();
     assert.equal(await page.getByRole('navigation', { name: 'Retained edits', exact: true }).getByRole('button').filter({ hasText: third }).count(), 1);

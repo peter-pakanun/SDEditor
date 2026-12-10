@@ -570,7 +570,7 @@ test('Save & close after alignment waits for the transaction and keeps the edito
   assert.deepEqual(copy(editor.serializeEditorTranslations()), ['edited after alignment', 'three']);
   assert.deepEqual(records.get(session.key).translations, ['edited after alignment', 'three']);
   assert.deepEqual(records.get(session.key).alignmentRecovery[0].translations, ['one', 'obsolete', 'three']);
-  assert.match(editor.collaborationNotice, /committed translation or local draft changed/);
+  assert.match(editor.collaborationNotice, /committed online translation changed before staging.*Review retained edits/);
 });
 
 test('an aligned Dropped draft can explicitly review a changed committed base before saving', async t => {

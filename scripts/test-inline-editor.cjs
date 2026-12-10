@@ -1085,6 +1085,103 @@ test('discard is offered for live draft errors and hides immediately after corre
   assert.equal(editor.editorDraftBlocked, false, 'a deletion failure does not block saving the draft');
 });
 
+test('discarding a retained draft restarts the matching editor on the current commit and clears its save warning', async t => {
+  for (const surface of ['inline', 'full', 'retained edits']) await t.test(surface, async () => {
+    const { editor, desc, calls, records, window } = harness();
+    if (surface === 'inline') await editor.activateInlineRow(desc.filepath);
+    else await editor.editFile(desc.filepath, true);
+    editor.editorBlocks[0].translation = 'draft from the old base';
+    await editor.flushEditorDraft();
+    const original = editor._draftSession, record = editor.inlineDraftFor(desc.filepath);
+    editor._editorCollabBase = copy(record.base);
+    const warning = { level: 'error', message: 'Review retained edits', deferredSave: true };
+    const deletion = { level: 'error', message: 'Review saved deletion', deferredSave: true, submissionReset: true };
+    const other = editor.descs[1].filepath;
+    editor.inlineDraftFindings = { [desc.filepath]: [warning, deletion], [other]: [warning] };
+    editor.rememberDraftStagingFailure(original.scope, record.translations);
+    editor.collaborationNotice = warning.message;
+    editor.appConfirm = async () => true;
+    editor.refreshDraftCommittedFile = async filepath => {
+      assert.equal(filepath, desc.filepath);
+      window.WorkspaceState.stageTranslation(editor.localDescs, { filepath, translations: ['newer peer save'] },
+        editor.lang, { source: editor.workspaceSourceFile(filepath), sourceHash: editor.sourceIdentity });
+      desc.translations.Thai = ['newer peer save'];
+      return true;
+    };
+    editor.draftRecoverySelected = record;
+    assert.equal(await (surface === 'retained edits' ? editor.discardRecoveryDraft(record) : editor.discardEditorDraft()), true);
+    assert.equal(records.get(record.key).state, 'discarded');
+    assert.deepEqual(copy(editor.serializeEditorTranslations()), ['newer peer save']);
+    assert.notEqual(editor._draftSession, original); assert.equal(editor._draftSession.record, null);
+    assert.equal(editor.inlineActive, surface === 'inline');
+    assert.deepEqual(copy(editor._draftSession.base.translations), ['newer peer save']);
+    assert.deepEqual(editor.inlineFindingsFor(desc.filepath), [deletion]);
+    assert.deepEqual(editor.inlineFindingsFor(other), [warning]);
+    assert.equal(editor.collaborationNotice, ''); assert.equal(editor.draftStagingFailures[desc.filepath], undefined);
+    editor.editorBlocks[0].translation = 'fresh replacement'; await editor.flushEditorDraft();
+    assert.equal(await editor.editorSave({ close: false }), true);
+    assert.deepEqual(copy(calls.promotions.at(-1).options.bases[desc.filepath].translations), ['newer peer save']);
+  });
+});
+
+test('the retained-edits dialog clears only the discarded source and keeps warnings after a revision conflict', async () => {
+  const { editor, desc, records } = harness(); await editor.editFile(desc.filepath, true);
+  editor.editorBlocks[0].translation = 'retained'; await editor.flushEditorDraft();
+  const record = copy(editor.inlineDraftFor(desc.filepath));
+  await editor.editorExit();
+  const older = { ...record, sourceHash: 'older-source' };
+  older.key = editor.editorDraftKey(older); records.set(older.key, older);
+  const warning = { level: 'error', message: 'Review retained edits', deferredSave: true };
+  editor.inlineDraftFindings[desc.filepath] = [warning]; editor.appConfirm = async () => true;
+  let refreshed = 0; editor.refreshDraftCommittedFile = async () => { refreshed++; return true; };
+  editor.draftRecoverySelected = older;
+  assert.equal(await editor.discardRecoveryDraft(older), true);
+  assert.equal(refreshed, 0); assert.deepEqual(editor.inlineFindingsFor(desc.filepath), [warning]);
+  editor.draftRecoverySelected = record; records.set(record.key, { ...record, revision: 'newer-revision' });
+  assert.equal(await editor.discardRecoveryDraft(record), false);
+  assert.equal(editor.draftRecoverySelected, null, 'The obsolete revision cannot be discarded repeatedly from the comparison.');
+  assert.deepEqual(editor.inlineFindingsFor(desc.filepath), [warning]);
+  assert.equal(records.get(record.key).state, 'active');
+  editor.draftRecoverySelected = records.get(record.key);
+  assert.equal(await editor.discardRecoveryDraft(editor.draftRecoverySelected), true);
+  assert.equal(editor.inlineFindingsFor(desc.filepath).length, 0); assert.equal(editor.editorVisible, false);
+});
+
+test('switching language during discard preparation preserves the scoped draft', async () => {
+  const { editor, desc, calls, records } = harness(); await editor.editFile(desc.filepath, true);
+  editor.editorBlocks[0].translation = 'keep this Thai draft'; await editor.flushEditorDraft();
+  const record = editor.inlineDraftFor(desc.filepath), started = deferred(), gate = deferred();
+  editor.appConfirm = async () => true;
+  editor.refreshDraftCommittedFile = () => { started.resolve(); return gate.promise; };
+  const discarding = editor.discardEditorDraft();
+  await started.promise; editor.lang = 'German'; gate.resolve(true);
+  assert.equal(await discarding, false); assert.equal(calls.discards.length, 0);
+  assert.equal(records.get(record.key).state, 'active');
+  assert.deepEqual(records.get(record.key).translations, ['keep this Thai draft']);
+});
+
+test('a retained-file read completing after a workspace switch cannot replace the new workspace or open its comparison', async () => {
+  const { editor, desc, store } = harness();
+  const started = deferred(), gate = deferred();
+  const scope = editor.editorDraftScope(desc.filepath);
+  store.getWorkspaceRecords = async (captured, { filepaths }) => {
+    assert.equal(captured.accountId, scope.profile);
+    assert.equal(captured.sourceHash, scope.sourceHash);
+    assert.deepEqual(copy(filepaths), [desc.filepath]);
+    started.resolve();
+    return gate.promise;
+  };
+  store.mergeWorkspaceRecords = () => assert.fail('A stale read must not update the active workspace');
+  editor.draftRecoveryVisible = true;
+  const selecting = editor.selectDraftRecovery(scope);
+  await started.promise;
+  editor.sourceIdentity = 'next-source';
+  gate.resolve({ ...scope, staged: {} });
+  await selecting;
+  assert.equal(editor.draftRecoverySelected, null);
+  assert.deepEqual(copy(desc.translations.Thai), ['translation']);
+});
+
 test('declined warnings expose discard only for the exact declined draft, including after reopening', async () => {
   const { editor, desc, calls } = harness(); await editor.activateInlineRow(desc.filepath);
   editor.editorSaveFindings = () => ({ errors: [], warnings: [{ message: 'Review wording' }], confirmations: ['Review wording'] });

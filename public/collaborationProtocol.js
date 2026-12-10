@@ -212,16 +212,23 @@
       && !!a.needsReview === !!b.needsReview && !!a.trackedForExport === !!b.trackedForExport
       && sameCarry(a.sourceCarry, b.sourceCarry) && sameCarry(a.englishIntent, b.englishIntent);
   }
-  function mergeFile(base, yours, shared) {
+  function mergeFile(base, yours, shared, original, language) {
     if (!shared) throw new Error('Shared file is missing: ' + yours.filepath);
-    if (yours.stagingReset && !yours.trackedForExport) {
-      // Removing a staged save is a decision about the complete file. Never
-      // combine its original ZIP text with a concurrent translator's changes.
-      if (shared.stagingReset && contentEqual(yours, shared)) return { file: fileState(shared), indexes: [], metadata: [], conflict: false };
-      const unchanged = !!base && base.revision === shared.revision && contentEqual(base, shared);
+    const count = original?.translations?.English?.length;
+    const alignsReset = base?.stagingReset && !base.trackedForExport && !base.needsReview && !base.valuesUnavailable
+      && base.filepath === original?.filepath && yours.filepath === original?.filepath && yours.trackedForExport && !yours.needsReview
+      && base.translations.length > count && yours.translations.length === count
+      && equal(base.translations, original.translations[language]) && WorkspaceState.translationIssues(yours.translations, count).valid;
+    if ((yours.stagingReset && !yours.trackedForExport) || alignsReset) {
+      // Both deleting a stage and aligning a full ZIP reset decide the whole
+      // file. A line merge would recreate explicitly removed rows as blanks.
+      if ((shared.stagingReset || alignsReset) && contentEqual(yours, shared)) return { file: fileState(shared), indexes: [], metadata: [], conflict: false };
+      const unchanged = !!base && base.revision === shared.revision && contentEqual(base, shared)
+        && (!alignsReset || (shared.stagingReset && !shared.valuesUnavailable));
       const indexes = unchanged ? [] : Array.from({ length: Math.max(yours.translations.length, shared.translations.length) }, (_, index) => index)
         .filter(index => (yours.translations[index] ?? '') !== (shared.translations[index] ?? ''));
-      return { file: fileState(yours), indexes, metadata: unchanged ? [] : ['trackedForExport'], conflict: !unchanged };
+      return { file: fileState(alignsReset ? { ...yours, revision: shared.revision } : yours),
+        indexes, metadata: unchanged ? [] : ['trackedForExport'], conflict: !unchanged };
     }
     const result = fileState(shared);
     const indexes = [];

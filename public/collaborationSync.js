@@ -761,6 +761,9 @@
         return projected;
       };
     }
+    mergeRoomFile(room, base, yours, shared) {
+      return mergeFile(base, yours, shared, this.sourceDescriptions?.get(yours.filepath), room.identity.language);
+    }
     rebuild(room) {
       room.local = copy(room.shared);
       for (const operation of room.outbox) {
@@ -771,7 +774,7 @@
         if (inactiveOperation(operation)) continue;
         for (const entry of operation.files) {
           const shared = room.local[entry.yours.filepath] || (room.mode === 'sparse' && this.baselineStates[entry.yours.filepath]);
-          room.local[entry.yours.filepath] = shared ? mergeFile(entry.base, entry.yours, shared).file : copy(entry.yours);
+          room.local[entry.yours.filepath] = shared ? this.mergeRoomFile(room, entry.base, entry.yours, shared).file : copy(entry.yours);
           if (shared?.stagingReset && operation.kind !== 'join' && !operation.resetStaging) {
             room.local[entry.yours.filepath].trackedForExport = true;
             delete room.local[entry.yours.filepath].stagingReset;
@@ -783,7 +786,7 @@
       for (const conflict of room.conflicts) {
         const shared = room.shared[conflict.filepath];
         if (!shared) continue;
-        const merged = mergeFile(conflict.base, conflict.yours, shared);
+        const merged = this.mergeRoomFile(room, conflict.base, conflict.yours, shared);
         conflict.shared = copy(shared); conflict.indexes = merged.indexes; conflict.metadata = merged.metadata;
       }
     }
@@ -1649,7 +1652,7 @@
         let incorporatedRemoteEntries = false;
         for (const entry of op.files) {
           const shared = room.shared[entry.yours.filepath] || (room.mode === 'sparse' && this.baselineStates[entry.yours.filepath]);
-          const merged = mergeFile(entry.base, entry.yours, shared);
+          const merged = this.mergeRoomFile(room, entry.base, entry.yours, shared);
           if (shared.stagingReset && op.kind !== 'join' && !op.resetStaging) {
             merged.file.trackedForExport = true;
             delete merged.file.stagingReset;
@@ -1788,7 +1791,7 @@
         if (op.resetStaging && !deleteStaged && !keepShared) {
           delete op.resetStaging; op.origin = 'conflict_resolution';
         }
-        const merged = mergeFile(observed.shared, chosen, shared);
+        const merged = this.mergeRoomFile(room, observed.shared, chosen, shared);
         if (op.resetStaging && shared.revision !== observed.shared.revision) {
           merged.conflict = true;
           merged.metadata = ['trackedForExport'];

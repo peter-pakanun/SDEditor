@@ -708,6 +708,51 @@
           ...(state.staged?.englishIntent ? { englishIntent: this.toPlainForStorage(state.staged.englishIntent) } : {}),
           ...(state.staged?.sourceCarry ? { sourceCarry: this.toPlainForStorage(state.staged.sourceCarry) } : {}) };
       },
+      async refreshDraftCommittedFile(filepath) {
+        const store = window.OfflineStore;
+        if (this.testMode || !store?.getWorkspaceRecords) return true;
+        const scope = this.editorDraftScope(filepath), context = this.captureCollaborationContext();
+        const client = context.client, roomKey = client?.key, epoch = client?.epoch, workspace = this.localDescs;
+        const current = () => this.draftScopeCurrent(scope) && this.collaborationContextCurrent(context)
+          && this.localDescs === workspace && client?.key === roomKey && client?.epoch === epoch;
+        const read = async () => {
+          if (!current()) return false;
+          let patch;
+          if (roomKey && store.getCollaborationRecords) {
+            const identity = { ...scope, accountId: scope.profile };
+            if (window.CollaborationProtocol.scopeKey(identity) !== roomKey) return false;
+            // Get both sides of the review in one IndexedDB snapshot, including
+            // operations another tab may have acknowledged since this tab opened.
+            const operations = client.room().outbox.filter(op => op.files.some(entry => entry.yours.filepath === filepath));
+            const records = await store.getCollaborationRecords({ key: roomKey, scope: identity,
+              ...client.records('review-draft', [filepath], operations.map(op => op.id), { includeDropped: true }) });
+            if (!current()) return false;
+            if (!records.room || !records.workspace) throw new Error('The shared workspace is unavailable.');
+            // Reading one file does not consume remote events for other files.
+            records.room.sequence = client.room().sequence;
+            client.mergeStoredRecords(records, roomKey);
+            client.notify();
+            patch = records.workspace;
+          } else {
+            patch = await store.getWorkspaceRecords({ ...scope, accountId: scope.profile }, { filepaths: [filepath] });
+          }
+          if (!current()) return false;
+          if (!patch) throw new Error('The local workspace is unavailable.');
+          const paths = patch._storageSelection?.filepaths || [filepath];
+          const displayed = paths.map(path => this.getDescByFilepath(path)?.translations?.[scope.language]);
+          Object.assign(workspace, store.mergeWorkspaceRecords(workspace, patch));
+          this.applyWorkspaceOverlay({ filepaths: paths });
+          const changed = paths.filter((path, i) => !arrayEquals(displayed[i] || [], this.getDescByFilepath(path)?.translations?.[scope.language] || []));
+          const peers = changed.length ? this.updateScannedDescDiagnostics(changed) : [];
+          this.filterDesc({ changedFilepaths: peers ? [...paths, ...peers] : null });
+          return true;
+        };
+        try { return await (roomKey ? client.withLocalWrite(read) : read()); }
+        catch (error) {
+          if (current()) await this.appAlert('Could not read the current committed translation. ' + error.message);
+          return false;
+        }
+      },
       captureCollaborationContext() {
         return { game: this.gameVersion, branchId: this.branchId || 'default', language: this.lang, source: this.sourceIdentity, account: this.cloudUser?.id || '',
           groupId: this.activeContentGroup?.id || '', versionId: this.activeContentGroup?.versionId || '', contentMode: this.ctActive ? 'clienttext' : 'statdescription',

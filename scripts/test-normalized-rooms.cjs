@@ -240,6 +240,19 @@ test('room replay still rejects excess immutable blocks when they are the requir
   assert.deepEqual(f.data.baseline.get(f.n.key(baselineId, original.filepath)), before);
 });
 
+test('a local authored stage over a shared reset materializes as saved work', async () => {
+  const original = { filepath: 'a.txt', translations: { English: ['English'], Thai: ['Original', 'Removed'] } };
+  const workspace = { descs: [original], staged: { Thai: { 'a.txt': { translations: ['Aligned'] } } } };
+  const f = sparseSelectionFixture({ workspace });
+  const reset = { filepath: original.filepath, translations: ['Original'], trackedForExport: false, stagingReset: true, revision: 3 };
+  await f.rooms.writeRoom(f.tx, roomKey, { identity, mode: 'sparse', shared: { 'a.txt': reset }, outbox: [] });
+  const { room } = await f.rooms.getRecords({ key: roomKey, scope: identity, filepaths: ['a.txt'] });
+  assert.deepEqual(room.local['a.txt'].translations, ['Aligned']);
+  assert.equal(room.local['a.txt'].trackedForExport, true);
+  assert.equal(room.local['a.txt'].stagingReset, undefined);
+  assert.deepEqual(room.shared['a.txt'], reset);
+});
+
 test('cold sparse reconnect selects actual work and recovery paths instead of every original manifest path', async () => {
   const f = sparseSelectionFixture();
   const manifest = Array.from({ length: 1200 }, (_, index) => ({ filepath: 'file-' + index + '.txt', entryCount: 1 }));

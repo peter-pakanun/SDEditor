@@ -1298,6 +1298,7 @@
         { code: 'DELETE_STAGED_BASE_CHANGED', stale: true, filepath: files[0].filepath });
     }
     const draft = batch.draft;
+    const isSharedReset = base => base?.stagingReset === true && !base.trackedForExport && Number.isSafeInteger(base.revision) && base.revision > 0;
     const checkpoint = batch.checkpoint || draft;
     const captured = captureWorkspaceScope(batch);
     if (captured && (captured.game !== batch.game || captured.sourceHash !== (batch.sourceHash || '')
@@ -1365,7 +1366,8 @@
         // the full immutable ZIP only for an original draft base, migration or
         // deletion, keeping that read inside the same atomic save transaction.
         const needsSource = receipt ? resetStaging && !batch.collaboration
-          : resetStaging || Number(savedWorkspace?.stagedVersion || 0) < 1 || (draft && !hasStagedDraftBase);
+          : resetStaging || Number(savedWorkspace?.stagedVersion || 0) < 1 || (draft && !hasStagedDraftBase)
+            || isSharedReset(draft?.base) || Object.values(batch.bases || {}).some(isSharedReset);
         if (needsSource && !Object.hasOwn(values, batchSourceKey)) {
           const read = kv.get(batchSourceKey);
           read.onsuccess = () => { values[batchSourceKey] = read.result?.value; apply(); };
@@ -1461,11 +1463,36 @@
           if (checkpoint.revision == null && current?.state === 'active' && current.id !== checkpoint.id)
             throw Object.assign(new Error('Another tab created a checkpoint for this file. Review it before saving.'), { code: 'DRAFT_CHANGED' });
         }
+        const conflictsWithFiles = (room, filepaths) => (room.conflicts || []).some(conflict => filepaths.has(conflict.filepath))
+          || (room.outbox || []).some(operation => (operation.blockedByConflict
+            || ['conflict', 'candidate_conflict', 'needs_candidate_review'].includes(operation.status))
+            && operation.files?.some(entry => filepaths.has(entry.yours?.filepath)));
+        const committedBaseMatches = (original, base) => {
+          const filepath = original?.filepath, count = original?.translations?.English?.length;
+          const originals = original?.translations?.[batch.language];
+          if (!isSharedReset(base) || !Array.isArray(originals) || !(count > 0 && originals.length > count)
+            || base.translations?.length !== count || String(workspace.contentMode || workspace.mode || '').toLowerCase().startsWith('clienttext'))
+            return WorkspaceState.translationBaseMatches(workspace, original, batch.language, base);
+          // A shared reset can restore the ZIP's source-count projection at a
+          // real revision. Compare that revision to its durable room and the
+          // projection to the verified ZIP, including when a new stage happens
+          // to contain exactly the same text as the reset.
+          const room = values.collaboration_v1?.rooms?.[batch.collaboration?.key];
+          if (!values[batchSourceKey]?.includes(original) || !room || !sameContentScope(room.identity, captured || batch)
+            || WorkspaceState.workspaceFile(workspace, original, batch.language).staged
+            || conflictsWithFiles(room, new Set([filepath]))) return false;
+          const matchesReset = value => isSharedReset(value) && value.revision === base.revision && value.filepath === filepath
+            && !value.trackedForExport && !value.needsReview && !value.valuesUnavailable
+            && Array.isArray(value.translations) && value.translations.length === count
+            && value.translations.every((text, index) => typeof text === 'string' && text === originals[index]);
+          return matchesReset(base) && matchesReset(room.shared?.[filepath]) && matchesReset(room.local?.[filepath])
+            && (!Object.hasOwn(batch.collaboration.bases || {}, filepath) || matchesReset(batch.collaboration.bases[filepath]));
+        };
         if (!resetStaging && batch.bases) for (const file of files) {
           const original = values[batchSourceKey]?.find(desc => desc.filepath === file.filepath) || workspace.descs.find(desc => desc.filepath === file.filepath);
           const current = original ? WorkspaceState.workspaceFile(workspace, original, batch.language).translations : [];
           const capturedBase = batch.bases[file.filepath];
-          if (!WorkspaceState.translationBaseMatches(workspace, original, batch.language, capturedBase))
+          if (!committedBaseMatches(original, capturedBase))
             throw Object.assign(new Error('The committed translation changed before this save. Review both versions before saving again.'), { code: 'DRAFT_BASE_CHANGED', filepath: file.filepath, currentTranslations: current });
         }
         if (resetStaging) {
@@ -1501,7 +1528,7 @@
           const original = (values[batchSourceKey] || batch.descriptions || []).find(file => file.filepath === filepath)
             || workspace.descs.find(file => file.filepath === filepath);
           const current = original ? WorkspaceState.workspaceFile(workspace, original, batch.language).translations : [];
-          if (!WorkspaceState.translationBaseMatches(workspace, original, batch.language, draft.base)) {
+          if (!committedBaseMatches(original, draft.base)) {
             throw Object.assign(new Error('The committed translation changed after this draft was opened. Review both versions in the editor before saving.'),
               { code: 'DRAFT_BASE_CHANGED', filepath, currentTranslations: [...current] });
           }
@@ -1536,19 +1563,13 @@
           if (!room || !matchesCollaborationIdentity(collaboration.key, room.identity)) {
             throw stale('The shared workspace changed before this translation could be saved.');
           }
-          if (draft && ((room.conflicts || []).some(conflict => paths.has(conflict.filepath))
-            || (room.outbox || []).some(operation => (operation.blockedByConflict
-              || ['conflict', 'candidate_conflict', 'needs_candidate_review'].includes(operation.status))
-              && operation.files?.some(entry => paths.has(entry.yours?.filepath))))) {
+          if (draft && conflictsWithFiles(room, paths)) {
             throw Object.assign(new Error('This file has an unresolved shared translation conflict. Review it in the editor before saving the draft.'),
               { code: 'DRAFT_CONFLICT', filepath: files[0].filepath });
           }
           if (resetStaging) {
             const filepath = files[0].filepath;
-            if ((room.conflicts || []).some(conflict => conflict.filepath === filepath)
-              || (room.outbox || []).some(operation => (operation.blockedByConflict
-                || ['conflict', 'candidate_conflict', 'needs_candidate_review'].includes(operation.status))
-                && operation.files?.some(entry => entry.yours?.filepath === filepath))) {
+            if (conflictsWithFiles(room, paths)) {
               throw Object.assign(new Error('Resolve this file\'s shared translation conflict before deleting its staged translation.'),
                 { code: 'DELETE_STAGED_CONFLICT', stale: true, filepath });
             }

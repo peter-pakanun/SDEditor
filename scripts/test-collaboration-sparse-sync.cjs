@@ -386,6 +386,46 @@ test('aligned Shared Dropped promotion retains its revision guard with excess or
   assert.deepEqual(baselineSource[0], original);
 });
 
+test('aligned saves against a full ZIP reset share only the chosen entries and replay the same wire', async t => {
+  for (const concurrent of [false, true]) await t.test(concurrent ? 'concurrent saved translation' : 'lost upload acknowledgement', async () => {
+    const original = copy(source[1]), filepath = original.filepath;
+    original.translations.Thai.push('Removed ZIP entry');
+    const reset = P.fileState({ filepath, translations: original.translations.Thai, revision: 3, stagingReset: true });
+    const { client, store, server } = await fixture({ source: [original], files: [reset],
+      beforeConnect({ store, server, archive }) {
+        W.initializeWorkspace(store.workspace, { source: [original], sourceHash: archive.baselineId, game: 'poe1', language: 'Thai' });
+        server.files = [copy(reset)]; server.sequence = 3;
+      } });
+    t.after(() => client.destroy());
+    assert.deepEqual(client.fileBase(filepath).translations, original.translations.Thai);
+    const files = [{ filepath, translations: ['Aligned translation'], trackedForExport: true }];
+    if (concurrent) server.change(filepath, ['Another translation']);
+    else server.loseMutationReply = 1;
+    const result = await client.save({ workspace: store.workspace, files, bases: { [filepath]: copy(reset) } });
+    const requests = () => server.requests.filter(request => request.path.endsWith('/mutations')).map(request => request.options.body);
+    if (concurrent) {
+      assert.equal(result.status, 'conflict');
+      const conflict = client.snapshot().conflicts[0];
+      assert.deepEqual(conflict.yours.translations, files[0].translations);
+      assert.deepEqual(conflict.shared.translations, ['Another translation']);
+      assert.deepEqual(server.files[0].translations, ['Another translation']);
+      return;
+    }
+    assert.equal(result.status, 'pending');
+    assert.deepEqual(client.fileBase(filepath).translations, files[0].translations);
+    const wire = copy(client.room().outbox[0].wire);
+    assert.deepEqual(wire.files[0].translations, files[0].translations);
+    assert.equal(wire.files[0].baseRevision, reset.revision);
+    await client.retry();
+    assert.deepEqual(requests(), [wire, wire]);
+    assert.deepEqual(server.files[0].translations, files[0].translations);
+    assert.deepEqual(store.workspace.staged.Thai[filepath].translations, files[0].translations);
+    assert.equal(client.snapshot().pending, 0);
+    assert.equal(server.events.length, 1);
+    assert.deepEqual(original.translations.Thai, ['three', 'Removed ZIP entry']);
+  });
+});
+
 test('joining with a legacy carried translation does not author it; committed text preserves recovery before callbacks', async t => {
   const carry = { ...initial[0], translations: ['old local carry', 'two'], needsReview: true };
   let recoveryObserved = false;

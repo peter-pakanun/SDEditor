@@ -209,6 +209,82 @@ test('a projected original base cannot bypass a new staged translation or a stal
   });
 });
 
+function projectedResetFixture(withDraft = false) {
+  const f = fixture({ collaboration: true, worker: true }), workspace = f.kv.get('workspace_poe1');
+  const source = copy(workspace.descs), filepath = source[0].filepath;
+  source[0].translations.Thai.push('Extra original entry');
+  workspace.descs = copy(source); f.kv.set('source_poe1', source);
+  W.initializeWorkspace(workspace, { source, sourceHash: 'source', game: 'poe1', language: 'Thai' });
+  const reset = { ...file('old'), revision: 3, trackedForExport: false, stagingReset: true };
+  const room = f.kv.get('collaboration_v1').rooms[key];
+  room.mode = 'sparse'; room.local[filepath] = copy(reset); room.shared[filepath] = copy(reset);
+  const request = batch({ files: [file('old')], bases: { [filepath]: copy(reset) },
+    collaboration: { key, identity, origin: 'save', bases: { [filepath]: copy(reset) } } });
+  if (withDraft) {
+    const scope = { profile: 'account', game: 'poe1', sourceHash: 'source', language: 'Thai', filepath };
+    const draftKey = f.store.translationDraftKey(scope);
+    request.draft = { key: draftKey, id: 'retained', revision: 'reviewed', base: copy(reset) };
+    f.kv.set(draftKey, { ...scope, ...copy(request.draft), state: 'active', source: copy(source[0]), translations: ['old'] });
+  }
+  return { f, source, workspace, room, filepath, request, reset };
+}
+
+test('saving a projected shared reset verifies its durable revision and keeps the original and retry intact', async t => {
+  for (const withDraft of [false, true]) await t.test(withDraft ? 'reviewed retained draft' : 'fresh save', async () => {
+    const { f, source, filepath, request, reset } = projectedResetFixture(withDraft);
+    const captured = copy(request);
+    const ack = await commit(f, f.store.saveTranslationBatch(request));
+    if (withDraft) {
+      assert.equal(ack.draftConsumed, true);
+      assert.equal(f.kv.get(request.draft.key).state, 'promoted');
+    }
+    assert.deepEqual(f.kv.get('workspace_poe1').staged.Thai[filepath].translations, ['old']);
+    assert.equal(f.kv.get('source_poe1')[0].translations.Thai.length, 2);
+    assert.deepEqual(f.kv.get('source_poe1'), source);
+    assert.deepEqual(f.kv.get('collaboration_v1').rooms[key].outbox[0].files[0].base, reset);
+    assert.deepEqual(request, captured);
+    assert.equal((await commit(f, f.store.saveTranslationBatch(request))).duplicate, true);
+    assert.equal(f.revisions.length, 1);
+  });
+});
+
+test('a projected shared reset cannot override newer local, shared or conflicted work', async t => {
+  const changes = {
+    'same-text stage': ({ workspace, source }) => W.stageTranslation(workspace, file('old'), 'Thai', { source: source[0], sourceHash: 'source' }),
+    'newer reset': ({ room, filepath }) => { room.shared[filepath].revision++; room.local[filepath].revision++; },
+    'authored shared text': ({ room, filepath }) => { room.shared[filepath] = file('old'); },
+    'different projection': ({ room, filepath }) => { room.local[filepath].translations = ['changed']; },
+    'unavailable reset': ({ room, filepath }) => { room.shared[filepath].valuesUnavailable = true; },
+    'conflict': ({ room, filepath }) => { room.conflicts.push({ filepath }); },
+    'blocked outbox': ({ room }) => { room.outbox.push({ status: 'conflict', files: [{ yours: file('old') }] }); },
+    'missing room': ({ f }) => { delete f.kv.get('collaboration_v1').rooms[key]; },
+    'stale checkpoint base': ({ request }) => { request.draft.base.revision--; },
+    'different outbox base': ({ request, filepath }) => { request.collaboration.bases[filepath].revision--; },
+  };
+  for (const [label, change] of Object.entries(changes)) await t.test(label, async () => {
+    const setup = projectedResetFixture(true), { f, request } = setup;
+    change(setup);
+    const before = copy(Object.fromEntries(f.kv));
+    await assert.rejects(f.store.saveTranslationBatch(request), error => error.code === 'DRAFT_BASE_CHANGED');
+    assert.deepEqual(copy(Object.fromEntries(f.kv)), before);
+    assert.equal(f.revisions.length, 0);
+  });
+});
+
+test('a reviewed authored stage can be edited when its cached base still carries the earlier reset flag', async () => {
+  const { f, workspace, source, filepath, request, room } = projectedResetFixture(true);
+  W.stageTranslation(workspace, file('First saved edit'), 'Thai', { source: source[0], sourceHash: 'source' });
+  const authored = { ...room.local[filepath], trackedForExport: true, translations: ['First saved edit'] };
+  room.local[filepath] = copy(authored);
+  request.bases[filepath] = copy(authored);
+  request.collaboration.bases[filepath] = copy(authored);
+  request.draft.base = copy(authored);
+  f.kv.get(request.draft.key).base = copy(authored);
+  const result = await commit(f, f.store.saveTranslationBatch(request));
+  assert.equal(result.draftConsumed, true);
+  assert.deepEqual(f.kv.get('workspace_poe1').staged.Thai[filepath].translations, request.files[0].translations);
+});
+
 test('modern ordinary saves skip unused source reads while migration and staged deletion retain them', async () => {
   const f = fixture({ worker: true }), workspace = f.kv.get('workspace_poe1');
   W.initializeWorkspace(workspace, { source: copy(workspace.descs), sourceHash: 'source', game: 'poe1', language: 'Thai' });

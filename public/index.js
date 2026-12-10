@@ -7301,15 +7301,6 @@ function formatPageRange(total, page, pageSize) {
           this.sdSaved?.(sdMtl);
           await this.editorDraftCommitted?.(session, newTranslations, ack, accepted, alignmentRecoveryAtSave);
         };
-        const rejectDeferredSave = error => {
-          if (!this.collaborationContextCurrent(context)) return;
-          const message = desc.filepath + ': ' + (error.code === 'DROPPED_PROMOTION_CHANGED'
-            ? error.message + ' Open the full editor to review the current Dropped translation before saving again.'
-            : error.draftReview ? error.message
-            : 'The committed translation or local draft changed. Use Review retained edits to compare and review before saving.');
-          if (this.inlineDraftFindings) this.inlineDraftFindings = { ...this.inlineDraftFindings,
-            [desc.filepath]: [{ level: 'error', message, deferredSave: true }] };
-        };
         const sdMtl = await this.sdSaveClaims?.(newTranslations) || [];
         if(this.editorBlocks!==blocksAtSave || !this.collaborationContextCurrent(context)
           || this.editorTranslationReadOnly || this._editorCollabBase!==baseAtSave
@@ -7331,7 +7322,7 @@ function formatPageRange(total, page, pageSize) {
             ...(record.submissionJobIds?.length ? { submissionJobIds: [...record.submissionJobIds] } : {}) } } : {}),
           ...(session && !this.testMode ? { checkpoint: { key: session.key, revision: session.expectedRevision || null,
             ...(session.id || record?.id ? { id: session.id || record.id } : {}) } } : {}),
-          ...(deferCommit ? { deferCommit: true, onCommitted: completeDeferredSave, onRejected: rejectDeferredSave } : {}),
+          ...(deferCommit ? { deferCommit: true, onCommitted: completeDeferredSave } : {}),
         });
         if (result.stale || result.status === 'conflict') return false;
         if (close && alignmentRecoveryAtSave.length) {
@@ -7375,7 +7366,7 @@ function formatPageRange(total, page, pageSize) {
         await this.flushEditorDraft?.({ force: true });
         if (!this.collaborationContextCurrent(saveContext) || this._editorSaveToken !== saveToken) return false;
         const review = ['DRAFT_BASE_CHANGED', 'DRAFT_CHANGED', 'DRAFT_CONFLICT'].includes(error.code);
-        const message = error.draftReview ? error.message : review ? 'The committed translation or local draft changed. Use Review retained edits to compare and review before saving.'
+        const message = error.draftReview ? error.message : review ? error.message + ' Use Review retained edits to compare before saving.'
           : 'Could not save this translation. Your local draft has been retained. ' + error.message;
         if (!review) this.cloudStorageError = message;
         this.collaborationNotice = message;

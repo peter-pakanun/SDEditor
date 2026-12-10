@@ -438,6 +438,13 @@
       inlineDraftFor(filepath) { return this.inlineDraftRows[filepath] || null; },
       inlineFindingsFor(filepath) { return this.inlineDraftFindings[filepath] || []; },
       retainedInlineSaveFindings(filepath) { return this.inlineFindingsFor(filepath).filter(finding => finding.saveFailure || finding.deferredSave); },
+      clearResolvedDraftFindings(filepath) {
+        const findings = this.inlineFindingsFor(filepath);
+        const retained = findings.filter(item => item.submissionReset || item.message === this._stagedDeletionFailure?.message);
+        this.inlineDraftFindings = { ...this.inlineDraftFindings, [filepath]: retained };
+        if (findings.some(item => !retained.includes(item) && item.message === this.collaborationNotice)) this.collaborationNotice = '';
+        const failures = { ...this.draftStagingFailures }; delete failures[filepath]; this.draftStagingFailures = failures;
+      },
       rememberDraftStagingFailure(scope, translations) {
         if (scope && Array.isArray(translations) && this.draftScopeCurrent(scope)) this.draftStagingFailures = { ...this.draftStagingFailures,
           [scope.filepath]: { scope: copy(scope), translations: copy(translations) } };
@@ -937,28 +944,48 @@
       },
       async discardEditorDraft() {
         const session = this._draftSession;
-        if (!session || !await this.flushEditorDraft()) return false;
+        if (!session || !await this.flushEditorDraft() || session !== this._draftSession) return false;
+        const record = session.record, lines = this.serializeEditorTranslations();
         if (!await this.appConfirm('Discard this local draft and return to the committed translation?', { title: 'Discard draft?', confirmLabel: 'Discard draft', danger: true })) return false;
-        if (session !== this._draftSession) return false;
-        const record = session.record;
-        if (record && !await this.discardDraftRecord(record)) return false;
-        const wasInline = this.inlineActive, filepath = session.scope.filepath;
-        this._draftSession = null;
-        this.inlineDraftFindings = { ...this.inlineDraftFindings, [filepath]: [] };
-        const failures = { ...this.draftStagingFailures }; delete failures[filepath]; this.draftStagingFailures = failures;
-        this._nextEditorSurface = wasInline ? 'inline' : 'full';
-        try { await this.openEditorFile(filepath, true); } finally { this._nextEditorSurface = null; }
-        return true;
+        if (session !== this._draftSession || !this.draftScopeCurrent(session.scope) || record !== session.record
+          || !equal(lines, this.serializeEditorTranslations())) return false;
+        return this.discardDraftRecord(record, session);
       },
-      async discardDraftRecord(record) {
+      async discardDraftRecord(record, session) {
+        const filepath = record?.filepath || session.scope.filepath, scope = this.editorDraftScope(filepath);
+        const context = this.captureCollaborationContext(), lines = session && this.serializeEditorTranslations();
+        const currentFile = !record || record.key === this.editorDraftKey(scope);
+        const current = () => this.draftScopeCurrent(scope) && this.collaborationContextCurrent(context)
+          && (!session || (session === this._draftSession && equal(lines, this.serializeEditorTranslations())));
         try {
-          if (this.testMode || !root.OfflineStore?.discardTranslationDraft) this._draftMemory?.delete(record.key);
-          else {
-            const result = await root.OfflineStore.discardTranslationDraft(record.key, record.revision);
-            if (result.status === 'conflict') { await this.loadEditorDrafts(); return false; }
+          if ((currentFile && !await this.refreshDraftCommittedFile(filepath)) || !current()) return false;
+          if (record) {
+            if (this.testMode || !root.OfflineStore?.discardTranslationDraft) this._draftMemory?.delete(record.key);
+            else {
+              const result = await root.OfflineStore.discardTranslationDraft(record.key, record.revision);
+              if (result.status === 'conflict') {
+                await this.loadEditorDrafts();
+                if (this.draftRecoverySelected?.key === record.key && this.draftRecoverySelected.revision === record.revision)
+                  this.draftRecoverySelected = null;
+                return false;
+              }
+            }
+            await this.loadEditorDrafts();
           }
-          await this.loadEditorDrafts(); return true;
-        } catch (error) { this.inlineDraftError = 'Could not discard the draft. ' + error.message; return false; }
+          if (!currentFile || !current()) return true;
+          if (!this.inlineDraftFor(filepath)) this.clearResolvedDraftFindings(filepath);
+          if (!session) return true;
+          // Reopening bypasses the initial file claim. A discarded draft's old
+          // merge base must not become the base of the replacement session.
+          this._editorCollabBase = copy(this.currentEditorDraftBase());
+          this._draftSession = null;
+          this.draftRecoveryCandidate = null;
+          this._nextEditorSurface = this.inlineActive ? 'inline' : 'full';
+          try { return await this.openEditorFile(filepath, true); } finally { this._nextEditorSurface = null; }
+        } catch (error) {
+          if (current()) this.inlineDraftError = 'Could not discard the draft. ' + error.message;
+          return false;
+        }
       },
       async editorDraftCommitted(session, submitted, ack, accepted, alignmentRecovery = []) {
         if (!session) return;
@@ -987,8 +1014,7 @@
           stored = session.acknowledgedRecord;
         }
         if (this.draftScopeCurrent(session.scope) && !session.conflict && !session.writeError && !stored?.conflicts?.length) {
-          this.inlineDraftFindings = { ...this.inlineDraftFindings, [session.scope.filepath]: [] };
-          const failures = { ...this.draftStagingFailures }; delete failures[session.scope.filepath]; this.draftStagingFailures = failures;
+          this.clearResolvedDraftFindings(session.scope.filepath);
         }
         this.publishEditorDraftRecord(session, stored);
       },
@@ -998,12 +1024,31 @@
         await this.loadEditorDrafts(); this.draftRecoveryVisible = true; this.draftRecoverySelected = null;
         this.$nextTick(() => this.$refs.draftRecoveryDialog?.showModal?.());
       },
-      closeDraftRecovery() { this.$refs.draftRecoveryDialog?.close?.(); this.draftRecoveryVisible = false; this.draftRecoverySelected = null; },
-      selectDraftRecovery(record) { this.draftRecoverySelected = record; },
+      closeDraftRecovery() {
+        this._draftRecoverySelection = null;
+        this.$refs.draftRecoveryDialog?.close?.(); this.draftRecoveryVisible = false; this.draftRecoverySelected = null;
+      },
+      async selectDraftRecovery(record) {
+        if (this.draftRecoveryBusy) return;
+        this._draftRecoverySelection = record;
+        this.draftRecoverySelected = null;
+        if (this.getDescByFilepath(record.filepath) && !await this.refreshDraftCommittedFile(record.filepath)) return;
+        if (this.draftRecoveryVisible && this._draftRecoverySelection === record) this.draftRecoverySelected = record;
+      },
       async discardRecoveryDraft(record) {
-        if (record?.conflict) return;
-        if (!record || !await this.appConfirm('Discard this preserved local draft?', { confirmLabel: 'Discard draft', danger: true })) return;
-        if (await this.discardDraftRecord(record)) this.draftRecoverySelected = null;
+        if (!record || record.conflict || this.draftRecoveryBusy) return false;
+        const scope = this.editorDraftScope(record.filepath), selected = this.draftRecoverySelected;
+        if (record.key !== this.editorDraftKey({ ...scope, sourceHash: record.sourceHash })) return false;
+        const session = this._draftSession?.key === record.key ? this._draftSession : null;
+        this.draftRecoveryBusy = true;
+        try {
+          if (!await this.appConfirm('Discard this preserved local draft?', { confirmLabel: 'Discard draft', danger: true })
+            || this.draftRecoverySelected !== selected || !this.draftScopeCurrent(scope)
+            || (session && session !== this._draftSession)) return false;
+          const discarded = await this.discardDraftRecord(record, session);
+          if (discarded && this.draftRecoverySelected === selected) this.draftRecoverySelected = null;
+          return discarded;
+        } finally { this.draftRecoveryBusy = false; }
       },
       currentEditorDraftBase(desc = this.editorCurrentEditingDesc) {
         return this._collaboration?.fileBase?.(desc.filepath) || this.collaborationFile?.(desc)
@@ -1027,9 +1072,14 @@
         try {
           const scope = this.editorDraftScope(record.filepath);
           const context = this.captureCollaborationContext();
-          if (record.profile !== scope.profile || record.game !== scope.game || record.language !== scope.language) return;
+          if (record.profile !== scope.profile || record.game !== scope.game || record.language !== scope.language
+            || (record.branchId || 'default') !== scope.branchId || (record.groupId || '') !== (scope.groupId || '')
+            || (record.versionId || '') !== (scope.versionId || '')) return;
+          const fromDialog = this.draftRecoveryVisible;
           if (!currentSession && !await this.flushEditorDraft()) return;
-          if (!this.draftScopeCurrent(scope)) return;
+          if (!this.draftScopeCurrent(scope) || !await this.refreshDraftCommittedFile(record.filepath)
+            || !this.draftScopeCurrent(scope) || !this.collaborationContextCurrent(context)
+            || (fromDialog && !this.draftRecoveryVisible)) return;
           const translations = copy(record.translations), oldEnglish = copy(record.english || record.source?.translations?.English || []);
           this.closeDraftRecovery();
           if (currentSession ? this._draftSession !== currentSession || !this.editorVisible
@@ -1061,18 +1111,17 @@
       },
       async applyRecoveredDraft() {
         const recovery = this.draftRecoveryCandidate;
-        if (!recovery || !this.editorSessionActive || !this.draftScopeCurrent(recovery.scope)
-          || !this.collaborationContextCurrent(recovery.context)
-          || recovery.sessionRun !== this._editorOpenRun || recovery.expectedRevision !== this._draftSession?.expectedRevision) return;
+        if (!recovery) return;
+        const stillCurrent = () => this.draftRecoveryCandidate === recovery && this.editorSessionActive
+          && this.draftScopeCurrent(recovery.scope) && this.collaborationContextCurrent(recovery.context) && recovery.sessionRun === this._editorOpenRun
+          && recovery.expectedRevision === this._draftSession?.expectedRevision;
+        if (!stillCurrent() || !await this.refreshDraftCommittedFile(recovery.scope.filepath) || !stillCurrent()) return;
+        const english = this.editorCurrentEditingDesc.translations.English;
         const currentBase = this.currentEditorDraftBase();
         if (!equal(recovery.base, currentBase)) {
           this.collaborationNotice = 'The committed translation changed during recovery. Reopen retained edits and review the current comparison.';
           return;
         }
-        const english = this.editorCurrentEditingDesc.translations.English;
-        const stillCurrent = () => this.draftRecoveryCandidate === recovery && this.editorSessionActive
-          && this.draftScopeCurrent(recovery.scope) && this.collaborationContextCurrent(recovery.context) && recovery.sessionRun === this._editorOpenRun
-          && recovery.expectedRevision === this._draftSession?.expectedRevision;
         const prepared = await this.prepareMatchedEditorBlocks(english, recovery.translations, stillCurrent);
         if (!prepared || !stillCurrent()) return;
         const preparedBase = this.currentEditorDraftBase();
