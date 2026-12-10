@@ -1058,6 +1058,7 @@
                 <div class="inlineFileBlock inlineBlockPrelude" data-inline-block="prelude" data-inline-side="english"><div class="inlineBlockNatural"></div></div>
                 <div v-for="(block, blockIndex) in (inlineActive && editorCurrentEditingDesc?.filepath === desc.filepath ? editorBlocks : inlineRowBlocks(desc))" :key="blockIndex" class="inlineFileBlock" :data-inline-block="blockIndex" data-inline-side="english"><div class="inlineBlockNatural">
                   <template v-if="inlineActive && editorCurrentEditingDesc?.filepath === desc.filepath">
+                    <app-notice v-if="sdSourceTagWarning(block)" tone="warning" role="note">{{ sdSourceTagWarning(block) }}</app-notice>
                     <div v-if="block.isTable" class="inlineTableColumns" :style="{ '--table-columns': editorTableColumnCount(block) }"><editor-text-field v-for="(column, columnIndex) in block.tableColumns" :key="columnIndex" :controller="$root" :block="block" :block-index="blockIndex" :column-index="columnIndex" kind="english"></editor-text-field></div>
                     <editor-text-field v-else :controller="$root" :block="block" :block-index="blockIndex" kind="english"></editor-text-field>
                   </template>
@@ -1285,6 +1286,7 @@
         </app-notice>
         <template v-if="!entryAlignment && !editorEntryAlignmentRequired">
         <div class="editBlock" v-for="(editorBlock, index) in editorBlocks" :key="index">
+          <app-notice v-if="sdSourceTagWarning(editorBlock)" tone="warning" role="note">{{ sdSourceTagWarning(editorBlock) }}</app-notice>
           <div class="inputField">
             <div v-if="editorBlock.isTable" class="tableEditorStack" :style="{ '--table-columns': editorTableColumnCount(editorBlock) }">
               <div class="tableEditorRow">

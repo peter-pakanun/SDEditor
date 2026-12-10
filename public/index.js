@@ -2339,6 +2339,7 @@ function formatPageRange(total, page, pageSize) {
         englishDiffHtml: escapeHtml(String(english ?? "")),
         translationDiffHtml: escapeHtml(String(translation ?? "")),
         HLs: [],
+        sourceHasTagError: false,
         translationDiagnostics: [],
         diagnosticWarningCount: 0,
         diagnosticErrorCount: 0,
@@ -2703,10 +2704,15 @@ function formatPageRange(total, page, pageSize) {
       return true;
     },
     analyzeTranslationDiagnostics(text, english = null, lang = this.lang, checks = null, options = {}) {
-      const result = window.TranslationDiagnostics && typeof window.TranslationDiagnostics.analyze === "function"
-        ? window.TranslationDiagnostics.analyze(text, { lang, checks, contentMode: 'statdescription', ...options })
+      const analyze = window.TranslationDiagnostics?.analyze;
+      const result = analyze
+        ? analyze(text, { lang, checks, contentMode: 'statdescription', ...options })
         : this.emptyTranslationDiagnostics();
-      const analysis = this.addTagIdentityDiagnostics(result, english, text, checks);
+      // A malformed source tag makes parity unreliable for this entry or table column.
+      const comparesTags = !checks || checks.variables || checks.keywords || checks.decorations;
+      const sourceHasTagError = english != null && !!comparesTags
+        && analyze?.(english, { checks: { tagSyntax: true }, translationFragment: true }).errorCount > 0;
+      const analysis = sourceHasTagError ? result : this.addTagIdentityDiagnostics(result, english, text, checks);
       // Terminology is opt-in for a manual scan, never part of editor/save validation.
       const terminology = !checks?.terminology || english == null ? [] : window.TerminologyDiagnostics.analyze(
         english, text, options.terminology || this.terminologyDictionary, { lang }
@@ -2715,6 +2721,7 @@ function formatPageRange(total, page, pageSize) {
         diagnostics: [...analysis.diagnostics, ...terminology],
         warningCount: analysis.warningCount + terminology.length,
         errorCount: analysis.errorCount,
+        sourceHasTagError,
       };
     },
     analyzeDescConsistencyDiagnostics(desc, lang = this.lang, index = null) {
@@ -3115,6 +3122,7 @@ function formatPageRange(total, page, pageSize) {
       if (!target) return this.emptyTranslationDiagnostics();
       const result = this.analyzeTranslationDiagnostics(target.translation ?? "", target.english ?? null,
         this.lang, null, { translationFragment: !!target.translationFragment });
+      target.sourceHasTagError = result.sourceHasTagError;
       target.translationDiagnostics = result.diagnostics;
       target.diagnosticWarningCount = result.warningCount;
       target.diagnosticErrorCount = result.errorCount;
@@ -3517,6 +3525,12 @@ function formatPageRange(total, page, pageSize) {
     },
     blockDiagnosticMissingTags(editorBlock) {
       return window.EditorSession.missingTagLabels(editorBlock?.translationDiagnostics);
+    },
+    sdSourceTagWarning(block) {
+      const sourceHasTagError = block.isTable ? block.tableColumns.some(column => column.sourceHasTagError) : block.sourceHasTagError;
+      return sourceHasTagError
+        ? 'The English source has a tag error. Please report it. You can save your translation now and review it as Dropped once the source is corrected.'
+        : '';
     },
     refreshEditorDiagnostics() {
       for (const editorBlock of (this.editorBlocks || [])) {
@@ -6965,6 +6979,7 @@ function formatPageRange(total, page, pageSize) {
         englishDiffHtml: escapeHtml(String(english ?? '')),
         translation,
         translationHLter,
+        sourceHasTagError: !!translationDiagnosticResult.sourceHasTagError,
         translationDiagnostics: translationDiagnosticResult.diagnostics,
         diagnosticWarningCount: translationDiagnosticResult.warningCount,
         diagnosticErrorCount: translationDiagnosticResult.errorCount,
@@ -7185,17 +7200,26 @@ function formatPageRange(total, page, pageSize) {
       const confirmations = [];
       if (warnings.length) confirmations.push('Translation warnings found:\n' + this.formatDiagnosticsForDisplay(warnings, 12));
       const english = this.editorCurrentEditingDesc?.translations?.English || [];
+      const comparableEnglish = [...english], comparableTranslations = [...newTranslations];
       const lineMismatch = [], columnMismatch = [];
       for (const [index, block] of (this.editorBlocks || []).entries()) {
         const source = this.computeTextStats(block.english || ''), target = this.computeTextStats(block.translation || '');
         if (source.lines !== target.lines) lineMismatch.push('#' + (index + 1) + ': ' + target.lines + '/' + source.lines);
         if (block.isTable && source.cols !== target.cols) columnMismatch.push('#' + (index + 1) + ': ' + target.cols + '/' + source.cols);
+        if (block.sourceHasTagError) {
+          comparableEnglish[index] = '';
+          comparableTranslations[index] = '';
+        } else if (block.isTable && block.tableColumns.some(column => column.sourceHasTagError)) {
+          const columns = block.tableColumns.filter(column => !column.sourceHasTagError);
+          comparableEnglish[index] = this.joinTableColumns(columns.map(column => column.english));
+          comparableTranslations[index] = this.joinTableColumns(columns.map(column => column.translation));
+        }
       }
       if (lineMismatch.length) confirmations.push('Number of lines mismatched! (Translation/English)\n' + lineMismatch.slice(0, 12).join('\n'));
       if (columnMismatch.length) confirmations.push('Number of table columns mismatched! (Translation/English)\n' + columnMismatch.slice(0, 12).join('\n'));
       const countDecorations = text => this.extractTextDecorationIdentityTags(text).length;
       for (const [counter, label] of [[countGGGVarTag, 'variable tags'], [countKeywordPopupTag, 'keyword popup tags'], [countDecorations, 'text decoration tags']]) {
-        if (newTranslations.reduce((n, text) => n + counter(text), 0) !== english.reduce((n, text) => n + counter(text), 0)) confirmations.push('Number of ' + label + ' mismatched!');
+        if (comparableTranslations.reduce((n, text) => n + counter(text), 0) !== comparableEnglish.reduce((n, text) => n + counter(text), 0)) confirmations.push('Number of ' + label + ' mismatched!');
       }
       return confirmations;
     },

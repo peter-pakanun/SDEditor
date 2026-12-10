@@ -77,6 +77,61 @@ test('SD missing keyword tags name the actual deficit without highlighting valid
   assert.equal(block.diagnosticErrorCount, 0); assert.equal(editor.blockDiagnosticMissingTags(block).length, 0);
 });
 
+test('SD saves a corrected target tag for malformed English and drops the work when English changes', async () => {
+  const { editor, alerts, confirmations, context } = loadEditor();
+  const source = 'Supported Skills deal {0}% less ]Lightning] damage while you have a [Lightning] [ElementalInfusion|Infusion]';
+  const target = '當你有[Lightning|閃電][ElementalInfusion|灌注]時，被輔助的技能造成{0}%更少[Lightning|閃電]傷害';
+  const desc = fixtureDescription('malformed-source-tag', source, '');
+  editor.descs = [desc];
+  editor.editorCurrentEditingDesc = desc;
+  editor.editorVisible = true;
+  editor.editorOriginalTranslations = [''];
+  const block = editor.makeEditorBlock(source, target, true);
+  editor.editorBlocks = [block];
+
+  assert.match(editor.sdSourceTagWarning(block), /report it.*Dropped/);
+  assert.doesNotMatch(block.englishHLter, /diagError/);
+  assert.doesNotMatch(block.translationHLter, /diagError/);
+  assert.equal(await editor.editorSave(), true);
+  assert.equal(editor.localDescs.descs[0].translations.Thai[0], target);
+  assert.deepEqual(alerts, []);
+  assert.deepEqual(confirmations, []);
+  assert.equal(editor.analyzeDescDiagnostics(editor.localDescs.descs[0]).errorCount, 0);
+
+  const corrected = fixtureDescription('malformed-source-tag', source.replace(']Lightning]', '[Lightning]'), '');
+  const decision = context.window.WorkspaceState.classifySourceCarry(desc, corrected, 'Thai', [target]);
+  assert.equal(decision.action, 'drop');
+});
+
+test('SD source tag errors exempt only tag comparisons for the affected entry or column', () => {
+  const { editor, context } = loadEditor();
+  const source = 'Damage ]Lightning]@Damage [Cold]';
+  const desc = fixtureDescription('source-table', source, '');
+  editor.editorCurrentEditingDesc = desc;
+  const findings = translation => {
+    editor.editorBlocks = [editor.makeEditorBlock(source, translation, true)];
+    return editor.editorSaveFindings([translation]);
+  };
+  const corrected = findings('Dégâts [Lightning]@Dégâts [Cold]');
+  assert.equal(corrected.errors.length, 0);
+  assert.equal(corrected.confirmations.length, 0);
+  assert.match(editor.sdSourceTagWarning(editor.editorBlocks[0]), /report it/);
+
+  const invalid = findings('Dégâts ]Lightning]@Dégâts');
+  assert.ok(invalid.errors.some(item => item.columnIndex === 0 && item.code === 'extra-closing-tag'));
+  assert.ok(invalid.errors.some(item => item.columnIndex === 1 && item.code === 'keyword-popup-tag-name-mismatch'));
+  assert.ok(findings(' @ ').errors.some(item => item.code === 'blank-translation'));
+  assert.ok(editor.editorSaveFindings([]).errors.some(item => item.code === 'translation-entry-count'));
+
+  const warningSource = '<bold>{Damage [Cold]';
+  const sourceDiagnostics = context.window.TranslationDiagnostics.analyze(warningSource);
+  assert.equal(sourceDiagnostics.warningCount, 1);
+  assert.equal(sourceDiagnostics.errorCount, 0);
+  const warningBlock = editor.makeEditorBlock(warningSource, 'Dégâts [Lightning]', true);
+  assert.equal(editor.sdSourceTagWarning(warningBlock), '');
+  assert.ok(warningBlock.translationDiagnostics.some(item => item.code === 'keyword-popup-tag-name-mismatch' && item.level === 'error'));
+});
+
 test('SD keyword deficits preserve counts across multiline text and distinguish unexpected target tags', () => {
   const { editor } = loadEditor();
   for (const separator of [' ', '\r\n', '\\n']) {
