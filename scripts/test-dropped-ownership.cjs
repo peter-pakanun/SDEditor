@@ -216,7 +216,7 @@ test('explicit online history recovery retains its stable action ID and retry bo
 // A narrow record adapter exercises the real normalized split/materialization
 // path; browser fixtures separately cover native IndexedDB transaction behavior.
 function normalizedFixture() {
-  const tables = new Map([...N.names, 'revisions_poe2'].map(name => [name, new Map()]));
+  const tables = new Map([...N.names, 'kv', 'revisions_poe2'].map(name => [name, new Map()]));
   const request = value => { const result = {}; queueMicrotask(() => { result.result = copy(value); result.onsuccess?.(); }); return result; };
   const db = { objectStoreNames: { contains: name => tables.has(name) }, transaction(names, mode) {
     const before = mode === 'readwrite' ? new Map(names.map(name => [name, new Map([...tables.get(name)].map(([id, row]) => [id, copy(row)]))])) : null;
@@ -231,7 +231,7 @@ function normalizedFixture() {
     }, abort() { aborted = true; for (const [name, rows] of before || []) tables.set(name, rows); tx.onabort?.(); } };
     setImmediate(() => { if (!aborted) tx.oncomplete?.(); }); return tx;
   } };
-  const n = N.create({ W, openDb: async () => db, normalizeScope: scope => scope });
+  const n = N.create({ W, openDb: async () => db, normalizeScope: scope => scope, revisionStoreName: game => 'revisions_' + game });
   const scope = { accountId: 'alice', game: 'poe2', branchId: 'default', sourceHash: currentHash, language: 'Thai' };
   const baseline = n.row(N.baselineKey(scope), source.filepath, source, { order: 0 });
   tables.get(N.stores.baseline).set(baseline.key, baseline);
@@ -315,6 +315,52 @@ test('resolving linked local recovery in a managed group resolves its standalone
     assert.deepEqual([...f.tables.get(N.stores.rooms).values()], [f.room]);
     assert.deepEqual([...f.tables.get(N.stores.roomRecords).values()], [f.event]);
   });
+});
+
+test('a resolved local link carried through an import cannot block later edits to that path', async t => {
+  for (const action of ['discarded', 'promoted']) await t.test(action, async () => {
+    const f = await linkedFixture(), managed = await f.read(f.managedScope);
+    if (action === 'discarded') W.discardDropped(managed, source.filepath, 'Thai', choice(f.local));
+    else W.stageTranslation(managed, { filepath: source.filepath, translations: ['Reviewed original'] }, 'Thai',
+      { source, promoteDropped: choice(f.local) });
+    await f.n.transaction(f.selected, 'readwrite', tx => f.n.writeWorkspace(tx, f.managedScope, managed, [source.filepath]));
+    const before = await f.read(f.scope), oldManaged = await f.read(f.managedScope);
+    const target = { ...f.scope, sourceHash: nextHash }, successor = copy(oldManaged);
+    W.upgradeSource(successor, { game: target.game, source: [source], previousSource: [source],
+      previousSourceHash: currentHash, sourceHash: nextHash });
+    successor.workspaceOrigin = 'local';
+    delete successor.workspaceGroupId; delete successor.workspaceVersionId;
+    delete successor.groupId; delete successor.versionId;
+    await f.n.importScope(target, [source], successor, []);
+    const active = await f.read(target), current = W.droppedForFile(active, source.filepath, 'Thai', 'local');
+    assert.equal(active.droppedArchive[f.local.id].localRecoveryScope.sourceHash, currentHash);
+    assert.equal(active.droppedArchive[f.local.id].status, action);
+    assert.notEqual(current.id, f.local.id);
+    W.stageTranslation(active, { filepath: source.filepath, translations: ['New version'] }, 'Thai', { source });
+    await f.n.transaction(f.selected, 'readwrite', tx => f.n.writeWorkspace(tx, target, active, [source.filepath]));
+    const saved = await f.read(target);
+    assert.deepEqual(saved.staged.Thai[source.filepath].translations, ['New version']);
+    assert.deepEqual(saved.droppedArchive[f.local.id], oldManaged.droppedArchive[f.local.id]);
+    assert.deepEqual(W.droppedForFile(saved, source.filepath, 'Thai', 'local'), current);
+    W.discardDropped(saved, source.filepath, 'Thai', { ...choice(current), targetSourceHash: nextHash });
+    await f.n.transaction(f.selected, 'readwrite', tx => f.n.writeWorkspace(tx, target, saved));
+    assert.equal((await f.read(target)).droppedArchive[current.id].status, 'discarded');
+    assert.deepEqual(await f.read(f.scope), before);
+    assert.deepEqual(await f.read(f.managedScope), oldManaged);
+  });
+});
+
+test('a fresh disposition cannot cross a source or content group boundary', async () => {
+  const f = await linkedFixture(), before = await f.read(f.managedScope);
+  for (const invalid of [{ sourceHash: nextHash }, { versionId: 'foreign', groupId: 'other' }]) {
+    const managed = copy(before);
+    Object.assign(managed.droppedArchive[f.local.id].localRecoveryScope, invalid);
+    W.discardDropped(managed, source.filepath, 'Thai', choice(f.local));
+    await assert.rejects(f.n.transaction(f.selected, 'readwrite', tx => f.n.writeWorkspace(tx, f.managedScope, managed, [source.filepath])),
+      error => error.code === 'DROPPED_PROMOTION_CHANGED' && error.stale === true);
+    assert.deepEqual(await f.read(f.managedScope), before);
+    assert.equal((await f.read(f.scope)).droppedArchive[f.local.id].status, 'dropped');
+  }
 });
 
 test('linked local disposition rejects changed snapshots and rolls back the managed save with its recovery state', async () => {

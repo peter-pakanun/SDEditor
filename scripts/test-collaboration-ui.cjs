@@ -148,6 +148,18 @@ test('scope changes while finishing inline blur prevent footer conflict handoff'
   assert.equal(app.collaborationConflictVisible, false);
 });
 
+test('presence updates check only the conflicted paths against the loaded file index', () => {
+  const lookups = [], { app } = editor({ sourceIdentity: 'a'.repeat(64),
+    getDescByFilepath(path) { lookups.push(path); return path === 'stat.txt' ? { filepath: path } : undefined; } });
+  Object.defineProperty(app, 'descs', { get() { assert.fail('Presence must not enumerate the source.'); } });
+  app.collabReceiveState({ ...app.collaborationState, peers: [{ sessionId: 'bob', editing: 'stat.txt' }] });
+  assert.deepEqual(Array.from(app.collaborationDroppedReviewPaths), []);
+  assert.deepEqual(lookups, []);
+  app.collaborationState.droppedReviewPaths = ['stat.txt', 'other-version.txt'];
+  assert.deepEqual(Array.from(app.collaborationDroppedReviewPaths), ['stat.txt']);
+  assert.deepEqual(lookups, ['stat.txt', 'other-version.txt']);
+});
+
 test('dropped review paths include saved-only blockers and remain scoped to account, game, source, and language', () => {
   const sourceHash = 'a'.repeat(64);
   const { app } = editor({ sourceIdentity: sourceHash, localDescs: { sourceHash, game: 'poe1', collaborationAccountId: 'alice',

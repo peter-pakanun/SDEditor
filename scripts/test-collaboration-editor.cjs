@@ -3465,6 +3465,25 @@ test('a review submission stays actionable after reload and is not automatically
   e._pendingSaves.dispose();
 });
 
+test('a rejected save with no current Dropped copy points to the retained draft after reload', async () => {
+  const h = enablePending(saveFixture()), { editor: e, window, calls, desc } = h;
+  e.offlineStoreReady = true; e.inlineDraftFindings = {}; e.lang = 'German';
+  window.WorkspaceState.dropTranslation(e.localDescs, desc, 'Thai', {
+    translations: ['Another language', 'Preserved second'], originSourceHash: 'older-source', targetSourceHash: e.sourceIdentity,
+  });
+  const record = { state: 'review', error: { code: 'DROPPED_PROMOTION_CHANGED', message: 'The local recovery belongs to another workspace.' },
+    batch: { jobId: 'prior-save', game: e.gameVersion, language: e.lang, sourceHash: e.sourceIdentity, accountId: '',
+      files: [{ filepath: desc.filepath, translations: ['Erste', 'Zweite'] }] } };
+  window.OfflineStore.listSaveSubmissions = async () => [structuredClone(record)];
+  await e.recoverPendingSaves(); await pendingTick();
+  assert.equal(calls.length, 0); assert.equal(e.pendingLocalSaves, 0);
+  const [warning] = e.inlineDraftFindings[desc.filepath];
+  assert.equal(warning.deferredSave, true);
+  assert.match(warning.message, /previous save failed.*Review retained edits/);
+  assert.doesNotMatch(warning.message, /another workspace|current Dropped/);
+  e._pendingSaves.dispose();
+});
+
 test('post-commit synchronization rechecks the captured scope and current language access', async t => {
   const changes = {
     account: e => { e.cloudUser = { ...e.cloudUser, id: 'other-account' }; },

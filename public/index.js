@@ -6286,8 +6286,8 @@ function formatPageRange(total, page, pageSize) {
     },
     // Overlay staged text on the immutable ZIP baseline. Status fields on these
     // visible descriptions are caches derived from text and unresolved copies.
-    applyWorkspaceOverlay({ filepaths } = {}) {
-      window.WorkspaceState.initializeWorkspace(this.localDescs, { source: this.workspaceSource(),
+    applyWorkspaceOverlay({ filepaths, initialize = true } = {}) {
+      if (initialize) window.WorkspaceState.initializeWorkspace(this.localDescs, { source: this.workspaceSource(),
         sourceHash: this.sourceIdentity, game: this.gameVersion, language: this.lang });
       const rows = filepaths ? filepaths.map(path => this.collaborationFileIndexes().descriptions.get(path)).filter(Boolean) : this.descs || [];
       let translationsChanged = false;

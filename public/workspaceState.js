@@ -1,9 +1,10 @@
 /* Local workspace metadata belongs to the language whose translations it describes. */
 (function (root, factory) {
-  const api = factory(() => typeof module === 'object' && module.exports ? require('./statDescCodec.js') : root.StatDescCodec);
+  const api = factory(() => typeof module === 'object' && module.exports ? require('./statDescCodec.js') : root.StatDescCodec,
+    root?.Vue?.toRaw || (value => value));
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.WorkspaceState = api;
-})(typeof window === 'object' ? window : typeof self === 'object' ? self : this, function (codec) {
+})(typeof window === 'object' ? window : typeof self === 'object' ? self : this, function (codec, raw) {
   'use strict';
   const object = value => !!value && typeof value === 'object' && !Array.isArray(value);
   const own = (value, key) => object(value) && Object.hasOwn(value, key);
@@ -349,7 +350,12 @@
       && (!validHash(acceptedHash) || acceptedHash === correction.afterHash);
   }
   const droppedScopeCache = new WeakMap(), droppedCandidateCache = new WeakMap();
-  function invalidateDroppedScopes(workspace) { droppedScopeCache.delete(workspace); droppedCandidateCache.delete(workspace); }
+  // The file list reads raw rows while the editor mutates their Vue proxies.
+  // Share the indexes so resolving a copy invalidates both views together.
+  function invalidateDroppedScopes(workspace) {
+    const key = raw(workspace);
+    droppedScopeCache.delete(key); droppedCandidateCache.delete(key);
+  }
   function sourceHashes(...values) {
     return [...new Set(values.flat().filter(value => typeof value === 'string' && !!value))];
   }
@@ -382,24 +388,27 @@
   }
   function droppedCandidatesForFile(workspace, filepath, language) {
     if (!object(workspace)) return [];
-    const context = [workspace.droppedArchive, workspace.dropped, workspace.sourceHash, workspace.workspaceOrigin,
-      workspace.workspaceGroupId || workspace.groupId, workspace.game, workspace.branchId, workspace.collaborationAccountId];
-    let cached = droppedCandidateCache.get(workspace);
+    const owner = raw(workspace), archive = raw(workspace.droppedArchive);
+    const context = [archive, raw(workspace.dropped), workspace.sourceHash, workspace.workspaceOrigin,
+      workspace.workspaceGroupId || workspace.groupId, workspace.game || workspace.sourceBaseline?.game,
+      workspace.branchId, workspace.collaborationAccountId, workspace.accountId];
+    let cached = droppedCandidateCache.get(owner);
     if (!cached || context.some((value, index) => value !== cached.context[index])) {
-      const records = Object.values(workspace.droppedArchive || {});
       const paths = new Map();
-      for (const record of records) {
-        if (!record?.id || !inWorkspaceScope(workspace, record)
-          || workspace.sourceHash && !candidateScopes(record).includes(workspace.sourceHash)) continue;
+      for (const [id, record] of Object.entries(archive || {})) {
+        if (!record?.id || !inWorkspaceScope(owner, record)
+          || owner.sourceHash && !candidateScopes(record).includes(owner.sourceHash)) continue;
         const key = serialized([record.language, record.filepath]);
         if (!paths.has(key)) paths.set(key, []);
-        paths.get(key).push(record);
+        paths.get(key).push(id);
       }
-      cached = { context, paths }; droppedCandidateCache.set(workspace, cached);
+      cached = { context, paths }; droppedCandidateCache.set(owner, cached);
     }
     const preferred = workspaceDroppedOwnership(workspace);
     const selected = new Map(), active = workspace.dropped?.[language]?.[filepath];
-    for (const record of [...(cached.paths.get(serialized([language, filepath])) || []), active]) {
+    // Read only this file through the caller's view to retain reactive updates.
+    const ids = cached.paths.get(serialized([language, filepath])) || [];
+    for (const record of [...ids.map(id => workspace.droppedArchive[id]), active]) {
       if (!record?.id || !inWorkspaceScope(workspace, record)
         || workspace.sourceHash && !candidateScopes(record).includes(workspace.sourceHash)) continue;
       record.ownership = droppedOwnership(record);
@@ -425,20 +434,29 @@
   }
   function attachLocalDroppedCandidates(workspace, records) {
     maps(workspace);
+    let localById;
     for (const incoming of records || []) {
       if (!incoming?.id || !inWorkspaceScope(workspace, incoming) || !candidateScopes(incoming).includes(workspace.sourceHash)) continue;
-      const retained = Object.values(workspace.droppedArchive).find(record => record.id === incoming.id && droppedOwnership(record) === 'local');
+      // A shared record can occupy the bare ID. Index the first local match
+      // once per batch and let later duplicates see earlier dispositions.
+      if (!localById) {
+        localById = new Map();
+        for (const record of Object.values(workspace.droppedArchive)) {
+          if (record?.id && droppedOwnership(record) === 'local' && !localById.has(record.id)) localById.set(record.id, record);
+        }
+      }
+      const retained = localById.get(incoming.id);
       if (retained) {
         // A disposition in either view wins over a stale unresolved attachment.
         if ((!retained.status || retained.status === 'dropped') && ['promoted', 'discarded'].includes(incoming.status)
           && Number(incoming.revision || 0) >= Number(retained.revision || 0) && equal(incoming.snapshot, retained.snapshot)) {
-          retainDropped(workspace, { ...retained, status: incoming.status, resolvedAt: incoming.resolvedAt });
+          localById.set(incoming.id, retainDropped(workspace, { ...retained, status: incoming.status, resolvedAt: incoming.resolvedAt }));
           if (workspace.dropped[retained.language]?.[retained.filepath]?.id === retained.id
             && droppedOwnership(workspace.dropped[retained.language][retained.filepath]) === 'local') delete workspace.dropped[retained.language][retained.filepath];
         }
         continue;
       }
-      retainDropped(workspace, { ...copy(incoming), ownership: 'local' });
+      localById.set(incoming.id, retainDropped(workspace, { ...incoming, ownership: 'local' }));
     }
     quarantineInvalidDroppedTranslations(workspace);
     invalidateDroppedScopes(workspace);
@@ -462,19 +480,20 @@
   }
   function wasDroppedInSource(workspace, filepath, language) {
     if (!object(workspace) || !workspace.sourceHash) return false;
-    const context = [workspace.droppedArchive, workspace.sourceHash, workspace.game || workspace.sourceBaseline?.game,
+    const owner = raw(workspace), archive = raw(workspace.droppedArchive);
+    const context = [archive, workspace.sourceHash, workspace.game || workspace.sourceBaseline?.game,
       workspace.collaborationAccountId, workspace.branchId || 'default', workspace.workspaceGroupId || workspace.groupId || '', workspace.workspaceOrigin, workspace.accountId];
-    let cached = droppedScopeCache.get(workspace);
+    let cached = droppedScopeCache.get(owner);
     if (!cached || context.some((value, index) => value !== cached.context[index])) {
       const byLanguage = new Map();
-      for (const record of Object.values(workspace.droppedArchive || {})) {
-        if (!inWorkspaceScope(workspace, record) || droppedOwnership(record) !== workspaceDroppedOwnership(workspace) || !candidateScopes(record).includes(workspace.sourceHash)
-          || record.status === 'quarantined' || (!record.status || record.status === 'dropped') && statDescription(workspace) && !droppedTranslationIssues(record).valid
+      for (const record of Object.values(archive || {})) {
+        if (!inWorkspaceScope(owner, record) || droppedOwnership(record) !== workspaceDroppedOwnership(owner) || !candidateScopes(record).includes(owner.sourceHash)
+          || record.status === 'quarantined' || (!record.status || record.status === 'dropped') && statDescription(owner) && !droppedTranslationIssues(record).valid
           || !record.filepath || !languageName(record.language)) continue;
         if (!byLanguage.has(record.language)) byLanguage.set(record.language, new Set());
         byLanguage.get(record.language).add(record.filepath);
       }
-      cached = { context, byLanguage }; droppedScopeCache.set(workspace, cached);
+      cached = { context, byLanguage }; droppedScopeCache.set(owner, cached);
     }
     return !!cached.byLanguage.get(language)?.has(filepath);
   }
@@ -616,15 +635,17 @@
       : codec().baselineTranslationIssues(desc, language);
     const translations = staged ? lines(staged.translations) : lines(desc?.translations?.[language]);
     while (translations.length < count) translations.push('');
-    const candidate = droppedForFile(workspace, desc?.filepath, language, workspaceDroppedOwnership(workspace));
+    const ownership = workspaceDroppedOwnership(workspace);
+    const choices = droppedCandidatesForFile(workspace, desc?.filepath, language);
+    const candidate = choices.find(record => record.ownership === ownership) || null;
     const baseline = desc?.translations?.[language];
     return { translations, hasChanges: !!staged, isRevised: !!staged && complete(baseline, count)
       && !equal(lines(baseline), translations) && !candidate && !wasDroppedInSource(workspace, desc?.filepath, language),
       isMetadataCorrection: !!staged && metadataCorrectionForSource(staged, desc, workspace?.sourceHash),
       isMissing: !issues.valid, isInvalidTranslation: statDescription(workspace) && issues.languageBlockPresent && !issues.valid,
       languageBlockPresent: issues.languageBlockPresent, translationIssues: issues, isDropped: !!candidate,
-      hasLocalRecovery: workspaceDroppedOwnership(workspace) === 'online' && !!droppedForFile(workspace, desc?.filepath, language, 'local'),
-      hasSharedRecovery: workspaceDroppedOwnership(workspace) === 'local' && !!droppedForFile(workspace, desc?.filepath, language, 'online'),
+      hasLocalRecovery: ownership === 'online' && choices.some(record => record.ownership === 'local'),
+      hasSharedRecovery: ownership === 'local' && choices.some(record => record.ownership === 'online'),
       needsReview: !!candidate && !staged && !complete(translations, count), candidate, staged };
   }
   function translationBaseMatches(workspace, original, language, captured, current) {
@@ -685,6 +706,11 @@
     }
     (workspace.staged[language] ||= {})[file.filepath] = entry;
     return entry;
+  }
+  function isWorkspaceInitialized(workspace, sourceHash) {
+    return Number(workspace?.stagedVersion) >= 1 && workspace.statusMetadataVersion === 1
+      && workspace.droppedOwnershipVersion === 1 && workspace.invalidDroppedTranslationPolicyVersion === 1
+      && (!sourceHash || workspace.sourceBaseline?.sourceHash === sourceHash);
   }
   function initializeWorkspace(workspace, options = {}) {
     if (!object(workspace)) return workspace;
@@ -1324,7 +1350,7 @@
     return choice === 'shared' ? shared : workspace.dropped[language][filepath];
   }
   return { descriptionStatus, setDescriptionStatus, fileStatus, setFileStatus, setFileMetadata, pruneWorkspaceStatus, scopeWorkspace,
-    initializeWorkspace, workspaceFile, translationBaseMatches, stageTranslation, repairLegacyPlaceholders, classifySourceCarry, repairRedundantCarriedStages,
+    isWorkspaceInitialized, initializeWorkspace, workspaceFile, translationBaseMatches, stageTranslation, repairLegacyPlaceholders, classifySourceCarry, repairRedundantCarriedStages,
     sourceMetadata, metadataCorrectionForSource, carriedBaselineReplay, mergeSourceImportWorkspace, upstreamEntryCountInfo,
     translationIssues, assertCompleteTranslation, archiveInvalidTranslation, quarantineInvalidTranslations, resolveDroppedPromotion,
     droppedTranslationIssues, archiveInvalidDroppedTranslation, quarantineInvalidDroppedTranslations,

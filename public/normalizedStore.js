@@ -751,10 +751,13 @@
       if (filepaths == null) { [files, records] = await Promise.all([all(tx, stores.files, id), all(tx, stores.records, id)]); }
       else {
         [files, records] = await Promise.all([selectedRows(tx, stores.files, id, filepaths), selectedRows(tx, stores.records, id, filepaths)]);
-        // Alias/provenance keys are IDs rather than paths. Include only records
-        // referring to the selected candidates, never all translation files.
-        if (allDropped) records.push(...(await Promise.all(fieldMaps.filter(field => field.startsWith('dropped')).map(field => request(tx.objectStore(stores.records).index('by_kind').getAll(key(id, field)))))).flat());
-        if (includeDropped) {
+        if (allDropped) {
+          const index = tx.objectStore(stores.records).index('by_kind');
+          const fields = fieldMaps.filter(field => field.startsWith('dropped'));
+          records.push(...(await Promise.all(fields.map(field => request(index.getAll(key(id, field)))))).flat());
+        } else if (includeDropped) {
+          // Only a path selection needs to follow candidate IDs. The complete
+          // by_kind reads above already include every related recovery row.
           const ids = new Set(records.filter(r => r.value.field === 'dropped').map(r => r.value.data?.id));
           const related = await Promise.all([...ids].filter(Boolean).flatMap(candidate => ['droppedArchive', 'droppedAliases', 'droppedOutbox'].map(field => request(tx.objectStore(stores.records).get(key(id, [field, candidate]))))));
           records.push(...related.filter(Boolean));
@@ -775,10 +778,13 @@
       if (filepaths != null) workspace._storageSelection = { filepaths, allDropped };
       return workspace;
     }
-    async function writeDifference(tx, name, previous, next) {
+    async function writeDifference(tx, name, previous, next, onPut) {
       const before = new Map(previous.map(item => [item.key, item])), after = new Map(next.map(item => [item.key, item]));
       const store = tx.objectStore(name);
-      for (const [id, item] of after) if (!same(before.get(id), item)) store.put(item);
+      for (const [id, item] of after) if (!same(before.get(id), item)) {
+        store.put(item);
+        onPut?.(item, before.get(id));
+      }
       for (const id of before.keys()) if (!after.has(id)) store.delete(id);
     }
     async function writeWorkspace(tx, scope, workspace, filepaths, resolveLinked = true) {
@@ -809,11 +815,21 @@
       }
       if (!same(beforeMeta, parts.meta)) tx.objectStore(stores.meta).put({ key: id, scope: id, value: copy(parts.meta) });
       await writeDifference(tx, stores.files, oldFiles, parts.files);
-      await writeDifference(tx, stores.records, [...new Map(oldRecords.map(r => [r.key, r])).values()], parts.records);
-      if (resolveLinked) for (const candidate of Object.values(workspace.droppedArchive || {})) {
+      // Imports retain previously resolved links as history. Only propagate a
+      // new disposition, never replay an ancestor's decision on a later save.
+      const dispositions = [];
+      await writeDifference(tx, stores.records, oldRecords, parts.records, ({ value }, previous) => {
+        const candidate = value.data;
+        if (!resolveLinked || value.field !== 'droppedArchive' || !candidate?.localRecoveryScope
+          || W.droppedOwnership(candidate) !== 'local' || !['promoted', 'discarded'].includes(candidate.status)) return;
+        const prior = previous?.value.data;
+        if (prior?.status === candidate.status && prior.id === candidate.id && W.droppedOwnership(prior) === 'local'
+          && same(prior.localRecoveryScope, candidate.localRecoveryScope)) return;
+        dispositions.push(candidate);
+      });
+      for (const candidate of dispositions) {
         const origin = candidate.localRecoveryScope;
-        if (W.droppedOwnership(candidate) !== 'local' || !origin || !['promoted', 'discarded'].includes(candidate.status)
-          || filepaths && !filepaths.includes(candidate.filepath) || scopeKey(origin) === id) continue;
+        if (filepaths && !filepaths.includes(candidate.filepath) || scopeKey(origin) === id) continue;
         if (String(origin.accountId) !== String(scope.accountId) || origin.game !== scope.game
           || (origin.branchId || 'default') !== (scope.branchId || 'default') || origin.sourceHash !== scope.sourceHash
           || origin.groupId || origin.workspaceGroupId || origin.versionId || origin.workspaceVersionId)

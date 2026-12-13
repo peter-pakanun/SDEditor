@@ -277,8 +277,30 @@ async function seedOwnedAndLinked() {
                 if (scenario === 'worker-promote') replay = await save(batch);
                 else after = await snapshot();
             }
-            cases.push({ scenario, scope, managedScope, original, local, online, room, event, response, replay, before, after,
-                standalone: await OfflineStore.getWorkspace(scope), managed: await OfflineStore.getWorkspace(managedScope) });
+            const managed = await OfflineStore.getWorkspace(managedScope);
+            let reviewed;
+            if (scenario === 'discard') {
+                // A later import already contains the resolved predecessor link.
+                // Simulate a submission retained for review by the old worker.
+                const target = { ...scope, sourceHash: '6'.repeat(64) }, path = original.filepath;
+                const successor = W.initializeWorkspace({ ...target, workspaceOrigin: 'local', descs: [copy(original)], status: {},
+                    droppedArchive: { [local.id]: copy(managed.droppedArchive[local.id]) } }, { source: [original], sourceHash: target.sourceHash });
+                await OfflineStore.saveSourceWorkspaceWithRevisions([original], successor, [], target);
+                const rejected = { ...target, workspaceScope: copy(target), jobId: 'rejected-by-old-worker',
+                    files: [{ filepath: path, translations: ['Geprüfter Text'] }], bases: { [path]: { translations: original.translations.German } } };
+                await OfflineStore.putSaveSubmission(rejected);
+                await OfflineStore.updateSaveSubmission(rejected, { state: 'review',
+                    error: { code: 'DROPPED_PROMOTION_CHANGED', message: 'The local recovery belongs to another workspace.' } });
+                const key = OfflineStore.translationDraftKey({ ...target, profile: target.accountId, filepath: path });
+                const draft = await OfflineStore.getTranslationDraft(key);
+                const reviewedBatch = { ...rejected, jobId: 'reviewed-successor-save',
+                    draft: { key, id: draft.id, revision: draft.revision, base: draft.base },
+                    revisions: [{ filepath: path, lang: target.language, savedAt: 92, translations: draft.translations }] };
+                await OfflineStore.putSaveSubmission(reviewedBatch);
+                reviewed = { target, key, response: await save(reviewedBatch) };
+            }
+            cases.push({ scenario, scope, managedScope, original, local, online, room, event, response, replay, before, after, reviewed,
+                standalone: await OfflineStore.getWorkspace(scope), managed });
         }
     } finally { worker.terminate(); db.close(); }
     return cases;
@@ -296,7 +318,9 @@ async function readOwnedAfterPageReopen(cases) {
                 request(tx.objectStore('revisions_poe2').getAll()),
             ]);
             const activated = await OfflineStore.activateVersion(managedScope);
-            results.push({ scenario, standalone: await OfflineStore.getWorkspace(scope), managed: await OfflineStore.getWorkspace(managedScope),
+            const reviewed = value.reviewed && { workspace: await OfflineStore.getWorkspace(value.reviewed.target),
+                draft: await OfflineStore.getTranslationDraft(value.reviewed.key), submissions: await OfflineStore.listSaveSubmissions(value.reviewed.target) };
+            results.push({ scenario, reviewed, standalone: await OfflineStore.getWorkspace(scope), managed: await OfflineStore.getWorkspace(managedScope),
                 metadata: await OfflineStore.getVersionMetadata(managedScope), retainedRoom, retainedEvent,
                 activatedScope: activated.scope, activatedOrigin: activated.workspace.workspaceOrigin,
                 revisions: revisions.filter(revision => revision.accountId === scope.accountId || revision.collaborationAccountId === scope.accountId) });
@@ -401,6 +425,15 @@ async function readOwnedAfterPageReopen(cases) {
             assert.deepEqual(restored.retainedRoom, result.room);
             assert.deepEqual(restored.retainedEvent, result.event);
             assert.deepEqual(restored.revisions.find(revision => revision.savedAt === 41).translations, ['Existing standalone save']);
+            if (result.scenario === 'discard') {
+                assert.equal(result.reviewed.response.type, 'saved', result.reviewed.response.error?.message);
+                assert.equal(result.reviewed.response.result.draftConsumed, true);
+                assert.equal(restored.reviewed.draft.state, 'promoted');
+                assert.deepEqual(restored.reviewed.submissions, [], 'Neither the failed review nor the replacement save returns after reload.');
+                assert.deepEqual(restored.reviewed.workspace.staged.German[path].translations, ['Geprüfter Text']);
+                assert.deepEqual(restored.reviewed.workspace.droppedArchive[result.local.id], result.managed.droppedArchive[result.local.id]);
+                assert.equal(restored.revisions.filter(revision => revision.savedAt === 92).length, 1);
+            }
             if (result.scenario === 'worker-rollback') {
                 assert.equal(result.response.type, 'error');
                 assert.equal(result.response.error.code, 'DROPPED_PROMOTION_CHANGED');
@@ -422,6 +455,7 @@ async function readOwnedAfterPageReopen(cases) {
             }
         }
         assert.deepEqual(errors, []);
+        console.log('PASS: reviewing a rejected German save after a source change consumes the draft and review journal across page reopen.');
         console.log('PASS: deleted-path recovery records are physically absent after page reopen; predecessor Saved text, history and receipts remain.');
         console.log('PASS: native IndexedDB archives old blank/incomplete Dropped copies after settled stage cleanup; page reopen preserves exact recovery and retries, current saves/history, valid alternatives and no active invalid workload or draft.');
         console.log('PASS: native IndexedDB orphan recovery survives page reopen, retains original recovery/staged text/baseline metadata, blocks different copies and preserves shared-file revision review.');

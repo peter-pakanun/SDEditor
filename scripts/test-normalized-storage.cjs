@@ -523,6 +523,31 @@ function recordFixture({ rejectBaselineTransaction = false, legacyGet = async ()
     return { n, scope, data, reads, writes, transactions, put, source, workspace, db };
 }
 
+test('complete recovery reads fetch each kind once and partial reads still follow candidate IDs', async () => {
+    const f = recordFixture(), file = f.source('one.txt'), id = N.scopeKey(f.scope);
+    f.workspace([file]);
+    const candidate = { id: 'copy', filepath: file.filepath, language: 'Thai', ownership: 'local', status: 'dropped',
+        targetSourceHash: f.scope.sourceHash, snapshot: { translations: ['Preserved'] } };
+    const alias = { id: 'shared', revision: 1 };
+    for (const [field, entry, data, language] of [['dropped', file.filepath, candidate, 'Thai'],
+        ['droppedArchive', candidate.id, candidate], ['droppedAliases', candidate.id, alias]]) {
+        f.put(N.stores.records, f.n.row(id, language ? [field, language, entry] : [field, entry],
+            { field, entry, data, language }, { pathKey: f.n.key(id, entry), kindScope: f.n.key(id, field) }));
+    }
+    const read = all => f.n.transaction([N.stores.meta, N.stores.files, N.stores.records, N.stores.baseline], 'readonly',
+        tx => f.n.readWorkspace(tx, f.scope, all ? [] : [file.filepath], true, all));
+    const all = await read(true);
+    const reads = f.reads.filter(row => row.name === N.stores.records);
+    assert.ok(reads.every(row => row.index === 'by_kind'));
+    assert.equal(reads.length, new Set(reads.map(row => row.id)).size);
+    const partial = await read(false);
+    for (const view of [all, partial]) {
+        assert.deepEqual(view.dropped.Thai[file.filepath], candidate);
+        assert.deepEqual(view.droppedArchive.copy, candidate);
+        assert.deepEqual(view.droppedAliases.copy, alias);
+    }
+});
+
 test('one room projection reuses each immutable baseline read through room, workspace and write adapters', async () => {
     const f = recordFixture(), file = f.source('one.txt');
     f.workspace([file]);

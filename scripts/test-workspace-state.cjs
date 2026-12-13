@@ -691,6 +691,46 @@ test('the derived Dropped indexes scan archived candidates once each across twen
   assert.equal(archiveScans, beforeQuery + 2, 'A domain mutation rebuilds each derived index once.');
 });
 
+test('interleaved local attachments keep the first valid disposition and leave same-ID shared work alone', () => {
+  const source = sourceDesc(), workspace = online(source, 'current');
+  const local = W.dropTranslation(modern(source, 'current'), source, 'Thai', { id: 'same', revision: 3 });
+  const shared = { ...structuredClone(local), ownership: 'online' };
+  W.acceptDropped(workspace, [shared]);
+  const other = { ...local, id: 'other', filepath: 'b.txt' };
+  W.attachLocalDroppedCandidates(workspace, [
+    local, other, { ...local, status: 'promoted', revision: 2 },
+    { ...other, status: 'discarded', snapshot: { ...other.snapshot, translations: ['different'] } },
+    { ...local, status: 'discarded', resolvedAt: 10 }, other, local, { ...local, status: 'promoted', resolvedAt: 20 },
+  ]);
+  assert.equal(workspace.droppedArchive['local:same'].status, 'discarded');
+  assert.equal(workspace.droppedArchive['local:same'].resolvedAt, 10);
+  assert.deepEqual(W.droppedForFile(workspace, 'a.txt', 'Thai', 'online'), shared);
+  assert.equal(W.droppedForFile(workspace, 'a.txt', 'Thai', 'local'), null);
+  assert.deepEqual(W.droppedForFile(workspace, 'b.txt', 'Thai', 'local'), other);
+  W.attachLocalDroppedCandidates(workspace, [local, { ...other, status: 'promoted' }, other]);
+  assert.equal(workspace.droppedArchive['local:same'].status, 'discarded');
+  assert.equal(workspace.droppedArchive.other.status, 'promoted');
+  assert.equal(W.droppedForFile(workspace, 'b.txt', 'Thai', 'local'), null);
+  assert.deepEqual(workspace.droppedOutbox, []);
+});
+
+test('reattaching local copies scans the archive a bounded number of times per batch', () => {
+  const workspace = online(sourceDesc(), 'current');
+  const records = Array.from({ length: 500 }, (_, index) => ({
+    id: 'local-' + index, ownership: 'local', game: 'poe1', language: 'Thai', filepath: 'a-' + index + '.txt',
+    status: 'dropped', targetSourceHash: 'current', snapshot: { english: ['One'], translations: ['one'] },
+  }));
+  let scans = 0, idReads = 0;
+  const archive = Object.fromEntries(records.map(record => [record.id, {
+    ...record, get id() { idReads++; return record.id; },
+  }]));
+  workspace.droppedArchive = new Proxy(archive, { ownKeys(value) { scans++; return Reflect.ownKeys(value); } });
+  W.attachLocalDroppedCandidates(workspace, records);
+  assert.ok(scans <= 2, 'Only the local identity index and completeness check need to enumerate archived records. Saw ' + scans);
+  assert.ok(idReads <= 10 * records.length, 'Matching IDs must scale linearly. Saw ' + idReads + ' reads');
+  assert.equal(W.droppedForFile(workspace, 'a-499.txt', 'Thai', 'local').id, 'local-499');
+});
+
 test('source upgrade separates old authored translation and retains its full original context', () => {
   const previous = sourceDesc(), current = sourceDesc('Different English', { Thai: [''], German: ['neu'] });
   const workspace = modern(previous);

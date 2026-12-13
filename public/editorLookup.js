@@ -244,7 +244,6 @@
         // Keep its last complete choices without reading the reactive corpus.
         if (!lookupActive(this)) return sameSource ? cache.languages : lang && lang !== 'English' ? [lang] : [];
         const revision = this.lookupRevision;
-        if (sameSource && cache.revision === revision) return cache.languages;
         const languages = new Set(lang && lang !== 'English' ? [lang] : []);
         for (const item of this.lookupCatalogSources || []) if (item.language && item.language !== 'English') languages.add(item.language);
         for (const group of window.EditorReferenceCatalog?.groupsFor(this, sessionFor(this)) || []) {
@@ -252,6 +251,9 @@
           for (const team of group.teams || []) if (team.language && team.language !== 'English'
             && (!this.cloudSignedIn || this.cloudCanAccessAllLanguages || team.language === this.cloudUser?.language)) languages.add(team.language);
         }
+        const catalogLanguages = [...languages];
+        if (sameSource && cache.revision === revision && cache.catalogLanguages.length === languages.size
+          && cache.catalogLanguages.every(language => languages.has(language))) return cache.languages;
         const saved = new Map();
         const localDescs = raw(raw(workspace)?.descs);
         for (const value of Array.isArray(localDescs) ? localDescs : []) {
@@ -271,7 +273,7 @@
             if (Array.isArray(lines) && lines.length) languages.add(language);
           }
         }
-        cache = { source, workspace, lang, revision,
+        cache = { source, workspace, lang, revision, catalogLanguages,
           languages: [...languages].sort((a, b) => a === lang ? -1 : b === lang ? 1 : a.localeCompare(b)) };
         languageCaches.set(this, cache);
         return cache.languages;
@@ -435,7 +437,10 @@
           this.lookupCatalogSources = mark(result.sources); this.lookupCatalogGroups = result.groups;
           this.lookupMissingReferences = result.missing; this.lookupCatalogKey = key;
           if (options.prepare || result.errors.length) this.lookupPreparationError = result.errors.join('\n');
-          this.invalidateEditorLookupIndex(true); languageCaches.delete(this);
+          // The new catalog already invalidates search results by identity.
+          // Consume pending edits without scanning the same SD files twice
+          // when opening Lookup and then receiving the reference list.
+          this.lookupRefreshIndex();
           return !result.errors.length;
         } catch (error) {
           if (current() && !error.stale && error.name !== 'AbortError') this.lookupPreparationError = error.message;

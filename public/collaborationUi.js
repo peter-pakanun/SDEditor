@@ -62,6 +62,10 @@
             if (conflict.targetSourceHash === source) paths.add(filepath);
           }
         }
+        // Presence also updates collaborationState on file selection and claim.
+        // Only check membership for actual conflicts in this scope.
+        if (!paths.size) return [];
+        if (this.getDescByFilepath) return [...paths].filter(filepath => this.getDescByFilepath(filepath)).sort();
         const currentPaths = new Set((this.descs || []).map(desc => desc.filepath));
         return [...paths].filter(filepath => currentPaths.has(filepath)).sort();
       },

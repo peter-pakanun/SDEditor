@@ -248,11 +248,49 @@ async function run() {
             metrics.push({ theme, ...after });
         }
         results.push('All four desktop themes retain typing, input node, focus, selection, scroll, layout and editor session during unrelated shared updates.');
+        const recovery = await page.evaluate(async () => {
+            const app = window.__startupPerformanceApp, f = window.__startupPerformance, W = window.WorkspaceState;
+            const field = document.activeElement, value = field.value, caret = field.selectionStart;
+            const paths = f.source.slice(100, 1100).map(file => file.filepath);
+            const records = ownership => paths.map(filepath => ({ id: ownership + '-' + filepath, filepath,
+                ownership, language: app.lang, game: app.gameVersion, targetSourceHash: f.hash, revision: 1,
+                status: 'dropped', snapshot: { english: ['Old source'], translations: ['Old ' + ownership] } }));
+            const local = records('local'), shared = records('online');
+            const archive = copies => Object.fromEntries(copies.map(copy => [copy.id, copy]));
+            const snapshot = { droppedArchive: archive([...local, ...shared]),
+                dropped: { Thai: Object.fromEntries(shared.map(copy => [copy.filepath, copy])) } };
+            app.localDescs.workspaceOrigin = 'online';
+            app.localDescs.droppedArchive = structuredClone(archive(local));
+            let initializations = 0;
+            const initialize = W.initializeWorkspace;
+            W.initializeWorkspace = (...args) => { initializations++; return initialize(...args); };
+            const start = performance.now();
+            try {
+                await app.applyRemoteDropped([shared[0]], 'Thai', snapshot);
+                const elapsed = performance.now() - start;
+                const before = app.statistic.isDropped;
+                // An acknowledgement mutates the reactive view. The raw file-list
+                // index must see the same disposition and retain the other owner.
+                app.applyCollaborationFiles([{ filepath: paths[0], translations: ['Reviewed'], trackedForExport: true }],
+                    'Thai', null, { acknowledgedPromotions: { [paths[0]]: shared[0] }, acknowledgedSourceHash: f.hash });
+                await app.$nextTick();
+                const row = app._fileSearchSnapshot.files.get(paths[0]).entry.row;
+                return { initializations, elapsed, before, after: app.statistic.isDropped, dropped: row.isDropped,
+                    local: row.hasLocalRecovery, revised: row.isRevised, saved: row.hasChanges,
+                    retained: document.activeElement === field && field.value === value && field.selectionStart === caret };
+            } finally { W.initializeWorkspace = initialize; }
+        });
+        const { elapsed, ...recoveryState } = recovery;
+        assert.deepEqual(recoveryState, { initializations: 1, before: 1000, after: 999,
+            dropped: false, local: true, revised: false, saved: true, retained: true });
+        results.push('One recovery refresh with 1,000 shared and 1,000 local copies preserves the active field. A subsequent promotion updates the list and keeps the independent local recovery.');
         await page.locator('.lookupTab').click();
         await page.waitForFunction(() => window.__startupPerformance.languageReads >= 20000);
         const choices = page.locator('#editorLookupLanguage option');
         assert.deepEqual(await choices.allTextContents(), ['Thai (editor language)', 'Thai', 'French']);
+        await page.getByRole('button', { name: 'Lookup filters' }).click();
         await page.locator('#editorLookupLanguage').selectOption('French');
+        await page.getByRole('button', { name: 'Lookup filters' }).click();
         const reads = await page.evaluate(() => window.__startupPerformance.languageReads);
         await page.locator('#editorLookupSearch').fill('00000');
         await page.waitForFunction(() => window.__startupPerformanceApp.lookupResultCount === 1);
@@ -294,6 +332,7 @@ async function run() {
                 .every((row, index) => Vue.toRaw(row) === window.__startupPerformance.detachedSource[index]),
             collaborationPreparedFiles: window.__startupPerformance.collaborationPreparedFiles.length,
             initialization: window.__startupPerformanceApp.workspaceInitializationRows.map(row => ({ label: row.label, status: row.status, milliseconds: row.endedAt - row.startedAt })) }));
+        timing.recoveryRefreshMilliseconds = elapsed;
         writeFileSync(join(artifacts, 'results.json'), JSON.stringify({ results, timing, metrics }, null, 2));
         console.log(JSON.stringify({ pass: true, results, timing, artifacts }, null, 2));
         await context.close();

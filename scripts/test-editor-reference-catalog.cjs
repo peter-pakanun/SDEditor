@@ -44,6 +44,27 @@ test('mixed references have composite identities and retain exact ClientText raw
   assert.equal(api.searchIndex(entries, '\\n', 'english', false, true).length, 2);
 });
 
+test('reloading the same reference languages reuses the SD scan and respects later catalog and saved changes', async () => {
+  let reads = 0;
+  const file = sd(), translations = file.translations;
+  Object.defineProperty(file, 'translations', { get() { reads++; return translations; } });
+  const { host, session } = harness({ host: { descs: [file] } });
+  const initial = host.lookupLanguages;
+  assert.deepEqual(plain(initial), ['Thai']);
+  assert.equal(reads, 1);
+  assert.equal(await host.lookupLoadCatalog(), true);
+  assert.equal(host.lookupLanguages, initial);
+  assert.equal(reads, 1);
+  session.group.teams = [{ language: 'Thai' }, { language: 'German' }];
+  assert.deepEqual(plain(host.lookupLanguages), ['Thai', 'German']);
+  session.group.teams.pop();
+  assert.deepEqual(plain(host.lookupLanguages), ['Thai']);
+  host.localDescs.descs.push({ filepath: file.filepath, translations: { Japanese: ['保存'] } });
+  host.invalidateEditorLookupIndex();
+  assert.equal(await host.lookupLoadCatalog(), true);
+  assert.deepEqual(plain(host.lookupLanguages), ['Thai', 'Japanese']);
+});
+
 test('Local Workbook saves retain the Lookup snapshot without catalog loads or corpus reads', () => {
   let reads = 0, loads = 0;
   const units = Array.from({ length: 2000 }, (_, index) => {

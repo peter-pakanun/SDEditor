@@ -133,7 +133,8 @@
       async applyRemoteDropped(records, lang = this.lang, snapshot) {
         if (lang !== this.lang) return;
         const context = this.captureCollaborationContext(), workspace = this.localDescs;
-        const retainedLocal = Object.values(workspace.droppedArchive || {}).filter(record =>
+        const archive = workspace.droppedArchive || {};
+        const retainedLocal = Object.values(window.Vue?.toRaw ? window.Vue.toRaw(archive) : archive).filter(record =>
           (window.WorkspaceState.droppedOwnership?.(record) || record.ownership || 'local') === 'local');
         const affected = new Set([...(records || []).map(record => record.filepath),
           ...Object.keys(workspace.dropped?.[lang] || {}), ...Object.keys(snapshot?.dropped?.[lang] || {})].filter(Boolean));
@@ -151,7 +152,9 @@
         let sliceStart = Date.now();
         for (let index = 0; index < paths.length; index += 32) {
           if (this.localDescs !== workspace || !this.collaborationContextCurrent(context)) return;
-          this.applyWorkspaceOverlay({ filepaths: paths.slice(index, index + 32) });
+          // These slices share the same recovery snapshot. Initializing every
+          // slice would revalidate the entire archive and discard its indexes.
+          this.applyWorkspaceOverlay({ filepaths: paths.slice(index, index + 32), initialize: index === 0 });
           if (Date.now() - sliceStart >= 4) { await new Promise(resolve => setTimeout(resolve, 0)); sliceStart = Date.now(); }
         }
         if (this.localDescs === workspace && this.collaborationContextCurrent(context) && paths.length) this.filterDesc({ changedFilepaths: paths });
@@ -589,14 +592,22 @@
         return recovery.promise;
       },
       showSaveSubmissionReview(record) {
+        const droppedReview = !record.batch.resetStaging && record.error?.code === 'DROPPED_PROMOTION_CHANGED';
         const advice = record.batch.resetStaging
           ? 'Review the current saved translation and confirm deletion again, or cancel the deletion request to keep it.'
-          : record.error?.code === 'DROPPED_PROMOTION_CHANGED'
+          : droppedReview
           ? 'Open the full editor to review the current Dropped translation before saving again.'
           : 'Use Review retained edits to review this submitted translation.';
-        for (const file of record.batch.files) this.inlineDraftFindings = { ...this.inlineDraftFindings,
-          [file.filepath]: [{ level: 'error', deferredSave: true, ...(record.batch.resetStaging ? { submissionReset: true, submissionJobId: record.batch.jobId } : {}),
-            message: file.filepath + ': ' + [record.error?.message, advice].filter(Boolean).join(' ') }] };
+        for (const file of record.batch.files) {
+          // Older saves could fail on an already resolved recovery from a
+          // predecessor. The retained draft still needs an explicit decision.
+          const message = droppedReview && !window.WorkspaceState.droppedForFile(this.localDescs, file.filepath, record.batch.language)
+            ? 'Your previous save failed. Use Review retained edits to check your translation and save it again.'
+            : [record.error?.message, advice].filter(Boolean).join(' ');
+          this.inlineDraftFindings = { ...this.inlineDraftFindings,
+            [file.filepath]: [{ level: 'error', deferredSave: true, ...(record.batch.resetStaging ? { submissionReset: true, submissionJobId: record.batch.jobId } : {}),
+              message: file.filepath + ': ' + message }] };
+        }
       },
       async reviewStagedDeletion() {
         if (this.stagedDeletionReviewBusy) return false;
@@ -1010,8 +1021,12 @@
         let displayChanged = false;
         const batch = this._collabDiagnosticBatch;
         const indexes = this.collaborationFileIndexes(), { descriptions, locals } = indexes;
-        window.WorkspaceState.initializeWorkspace(this.localDescs, { source: this.workspaceSource(),
-          sourceHash: this.sourceIdentity, game: this.gameVersion, language: lang });
+        // Activation and recovery refreshes prepare the workspace. Ordinary
+        // translation acknowledgements only need the files in this delivery.
+        if (!window.WorkspaceState.isWorkspaceInitialized?.(this.localDescs, this.sourceIdentity)) {
+          window.WorkspaceState.initializeWorkspace(this.localDescs, { source: this.workspaceSource(),
+            sourceHash: this.sourceIdentity, game: this.gameVersion, language: lang });
+        }
         for (let file of files || []) {
           // A remote acknowledgement or an older local save cannot hide a newer
           // edit that is still waiting for its local transaction.
