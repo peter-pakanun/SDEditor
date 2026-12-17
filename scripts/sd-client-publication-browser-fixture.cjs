@@ -278,14 +278,66 @@ async function run() {
         await translator.waitForFunction(() => typeof window.__finishKeepingQueued === 'function');
         await translator.evaluate(() => window.__finishKeepingQueued());
         await keepProgress.waitFor({ state: 'hidden' });
+        const earlierVersions = translator.locator('details.versionOfflineDisclosure').filter({
+            has: translator.locator('summary', { hasText: /^Earlier workspace versions$/ }),
+        });
+        await earlierVersions.locator('summary').click();
+        const retainedRow = earlierVersions.locator('li').filter({ hasText: divergedArchive.baselineId.slice(0, 16) });
+        const importedTime = retainedRow.locator('time').first();
+        await importedTime.waitFor({ state: 'visible' });
+        const imported = await translator.evaluate(async sourceHash => {
+            const { accountId, game, branchId } = window.__sdFixtureApp.sdTeamScope;
+            const { createdAt } = await OfflineStore.getVersionMetadata({ accountId, game, branchId, sourceHash });
+            const date = new Date(createdAt);
+            return { instant: date.toISOString(), text: date.toLocaleString() };
+        }, divergedArchive.baselineId);
+        assert.match(await retainedRow.innerText(), /\bImported\b/);
+        assert.equal(await importedTime.getAttribute('datetime'), imported.instant);
+        assert.equal(await importedTime.innerText(), imported.text);
         const retained = await translator.evaluate(async sourceHash => {
             const { accountId, game, branchId, language } = window.__sdFixtureApp.sdTeamScope;
             return (await OfflineStore.getVersionWorkspace({ accountId, game, branchId, sourceHash }, language)).staged[language];
         }, divergedArchive.baselineId);
         assert.deepEqual(retained[path('queued-only')].translations, ['Saved on this device']);
+        await translator.waitForFunction(sourceHash => Object.hasOwn(window.__sdFixtureApp.sdTeamEarlierEdits, sourceHash), divergedArchive.baselineId);
+        assert.equal(await retainedRow.locator('time').count(), 1, 'Staged data without an authored revision has no edit timestamp');
+        await retainedRow.getByRole('button', { name: 'Open', exact: true }).click();
+        await translator.waitForFunction(sourceHash => {
+            const vm = window.__sdFixtureApp;
+            return vm.sourceIdentity === sourceHash && !vm.sdTeamBusy && !vm.versionChooserVisible;
+        }, divergedArchive.baselineId);
+        const localEdit = await translator.evaluate(async ({ filepath, laterPath }) => {
+            const vm = window.__sdFixtureApp;
+            const { accountId, game, branchId, language } = vm.sdTeamScope;
+            const scope = { accountId, game, branchId, sourceHash: vm.sourceIdentity };
+            const olderDate = Date.now() - 10000;
+            await OfflineStore.addRevision({ filepath: laterPath, lang: language, savedAt: olderDate, note: 'restore' }, scope);
+            const save = await vm.persistTranslationBatch([{ desc: vm.getDescByFilepath(filepath), lines: ['Edited on this device'] }], 'save');
+            if (!save.durable) throw new Error('The local translation edit was not saved');
+            const revision = await OfflineStore.getLatestRevision(filepath, language, scope);
+            const newer = revision.savedAt + 1000;
+            await Promise.all([
+                OfflineStore.addRevision({ filepath, lang: 'Turkish', savedAt: newer, note: 'save' }, scope),
+                OfflineStore.addRevision({ filepath, lang: language, savedAt: newer, note: 'merge' }, scope),
+                OfflineStore.addRevision({ filepath, lang: language, savedAt: newer, note: 'Recovered dropped translation' }, scope),
+                OfflineStore.addRevision({ filepath, lang: language, savedAt: newer, note: 'save' }, { ...scope, versionId: 'other', groupId: 'other' }),
+                OfflineStore.addRevision({ filepath, lang: language, savedAt: newer, note: 'save' }, { ...scope, accountId: 'fixture-admin' }),
+                OfflineStore.addRevision({ filepath, lang: language, savedAt: newer, note: 'save' }, { ...scope, branchId: 'other' }),
+                OfflineStore.addRevision({ filepath, lang: language, savedAt: newer, note: 'save' }, { ...scope, game: 'poe1' }),
+            ]);
+            await vm.showVersionChooser();
+            const date = new Date(revision.savedAt);
+            return { instant: date.toISOString(), text: date.toLocaleString() };
+        }, { filepath: path('carry'), laterPath: path('queued-only') });
+        await earlierVersions.locator('summary').click();
+        const editedTime = retainedRow.locator('time').nth(1);
+        await editedTime.waitFor({ state: 'visible' });
+        assert.match(await retainedRow.innerText(), /\bLast edited\b/);
+        assert.equal(await editedTime.getAttribute('datetime'), localEdit.instant);
+        assert.equal(await editedTime.innerText(), localEdit.text);
         if (queuedOnly) {
             assert.deepEqual(translatorErrors, [], 'No unhandled translator browser errors');
-            console.log('Queued team reconciliation and Keep on this device progress passed.');
+            console.log('Queued team reconciliation, Keep on this device and earlier workspace timestamps passed.');
             return;
         }
         await page.evaluate(async ({ version, group }) => { const vm = window.__sdFixtureApp; await vm.ctOpenGroup(version, group, 'Thai'); }, { version: published.version, group: published });

@@ -80,7 +80,8 @@
     data: () => ({ sdTeamBranch: null, sdTeamPolicy: null, sdTeamCheckpoints: [], sdTeamOriginals: [], sdTeamOriginalsCursor: null,
       sdTeamOriginalsLoaded: false, sdTeamOriginalsBusy: false, sdTeamBusy: false, sdTeamActionError: '', sdTeamSyncError: '',
       sdTeamCatalogError: '', sdTeamOriginalsError: '', sdTeamReconcileResult: null, sdTeamReconcileError: '',
-      sdTeamSyncConflict: false, sdTeamDuplicateVersion: null, sdTeamKeepingLocal: false, sdTeamReconcileBusy: false, sdTeamRestoreSource: null }),
+      sdTeamSyncConflict: false, sdTeamDuplicateVersion: null, sdTeamKeepingLocal: false, sdTeamReconcileBusy: false, sdTeamRestoreSource: null,
+      sdTeamEarlierVersionsOpen: false, sdTeamEarlierEdits: {}, sdTeamEarlierEditsError: '' }),
     computed: {
       sdTeamScope() {
         const accountId = this.cloudUser?.id, language = this.cloudCanAccessAllLanguages ? this.lang : this.cloudUser?.language;
@@ -99,6 +100,10 @@
       sdTeamEarlierLocalVersions() {
         const shown = new Set(this.sdTeamGraphRows.filter(node => node.type !== 'origin').map(node => node.baselineId));
         return (this.localVersions || []).filter(version => version.hasSource && !version.groupId && !shown.has(version.sourceHash));
+      },
+      sdTeamEarlierEditQuery() {
+        if (!this.versionChooserVisible || !this.sdTeamEarlierVersionsOpen || !this.sdTeamBranchVisible || !this.sdTeamEarlierLocalVersions.length) return '';
+        return JSON.stringify([this.sdTeamScopeKey, this.sdTeamEarlierLocalVersions.map(({ sourceHash, adoptableFrom }) => [sourceHash, adoptableFrom])]);
       },
       sdTeamLinkedSaveKey() {
         const state = this.collaborationState;
@@ -134,11 +139,17 @@
         this.sdTeamReconcileError = '';
         this.sdTeamReconcileBusy = false;
         this.sdTeamRestoreSource = null;
+        this.sdTeamEarlierEdits = {};
+        this.sdTeamEarlierEditsError = '';
         this._sdTeamReconcileCommand = null;
         this._sdTeamCheckedSequences = null;
         this.sdTeamRefresh();
       },
-      versionChooserVisible(visible) { if (visible) this.sdTeamRefresh(); },
+      versionChooserVisible(visible) {
+        if (visible) this.sdTeamRefresh();
+        else this.sdTeamEarlierVersionsOpen = false;
+      },
+      sdTeamEarlierEditQuery(key) { if (key) this.sdTeamLoadEarlierEdits(key); },
       ctUploadVisible(visible) { if (visible && this.sdTeamSharedOriginalsVisible) this.sdTeamLoadOriginals(); },
       sdTeamLinkedSaveKey(key) { if (key) this.sdTeamMaybeReconcile(key); },
       sdTeamCatalogFingerprint(key) { if (key) this.sdTeamRefresh(); },
@@ -571,9 +582,24 @@
           throw error;
         }
       },
-      sdTeamNodeDates(node) {
+      async sdTeamLoadEarlierEdits(key) {
+        const { scope, current } = this.sdTeamRequestContext();
+        const request = this._sdTeamEarlierEditLoad = {};
+        const versions = this.sdTeamEarlierLocalVersions.map(({ sourceHash, adoptableFrom }) => ({ sourceHash, accountId: adoptableFrom || scope.accountId }));
+        const active = () => current() && this._sdTeamEarlierEditLoad === request && this.sdTeamEarlierEditQuery === key;
+        try {
+          const dates = await root.OfflineStore.listLastTranslationEdits(scope, versions);
+          if (active()) {
+            this.sdTeamEarlierEdits = dates;
+            this.sdTeamEarlierEditsError = '';
+          }
+        } catch (_) {
+          if (active()) this.sdTeamEarlierEditsError = 'Could not load local edit dates. Reopen this section to retry.';
+        }
+      },
+      sdTeamNodeDates(node, lastEditedAt = node.lastEditedAt) {
         const dates = [];
-        for (const [label, instant] of [['Imported', node.createdAt], ['Last edited', node.lastEditedAt]]) {
+        for (const [label, instant] of [['Imported', node.createdAt], ['Last edited', lastEditedAt]]) {
           if (instant == null) continue;
           const date = new Date(instant);
           if (Number.isFinite(date.getTime())) dates.push({ label, instant: date.toISOString() });

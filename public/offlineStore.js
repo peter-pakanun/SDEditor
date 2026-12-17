@@ -1810,6 +1810,48 @@
     return items[0] || undefined;
   }
 
+  const translationEditNotes = new Set([
+    'save', 'restore', 'confirm', 'confirm_unchanged', 'consistency', 'consistency_resolution',
+    'conflict_resolution', 'import', 'import_translated', 'delete_staged',
+    'Resolve inconsistent translations', 'Resolve shared translation conflict', 'Delete staged translation',
+  ]);
+
+  async function listLastTranslationEdits(value, versions) {
+    const scope = normalizeWorkspaceScope(value), language = value.language;
+    if (!language || language === 'English' || !versions.length) return {};
+    return withStore(revisionStoreName(scope.game), 'readonly', async store => {
+      if (!store.indexNames.contains('by_scope_file_lang_time')) return {};
+      const index = store.index('by_scope_file_lang_time');
+      const dates = await Promise.all(versions.map(({ sourceHash, accountId }) => new Promise((resolve, reject) => {
+        const version = { ...scope, sourceHash, accountId };
+        const prefix = [accountId, scope.branchId, sourceHash];
+        const query = index.openKeyCursor(IDBKeyRange.bound(prefix, [...prefix, []]), 'prev');
+        let latest = 0;
+        query.onerror = () => reject(query.error);
+        query.onsuccess = () => {
+          const cursor = query.result;
+          if (!cursor) return resolve([sourceHash, latest || null]);
+          const [, , , filepath, lang, savedAt] = cursor.key;
+          const fileKey = [...prefix, filepath];
+          // The index orders language and time within each file. Skip payloads
+          // for other languages and times that cannot improve the result.
+          if (lang > language) return cursor.continue([...fileKey, language, Infinity]);
+          if (lang !== language || (typeof savedAt === 'number' && savedAt <= latest)) return cursor.continue(fileKey);
+          if (typeof savedAt !== 'number' || !Number.isFinite(new Date(savedAt).getTime())) return cursor.continue();
+          const read = store.get(cursor.primaryKey);
+          read.onerror = () => reject(read.error);
+          read.onsuccess = () => {
+            const revision = read.result;
+            if (!revision || !revisionInScope(revision, version) || !translationEditNotes.has(revision.note)) return cursor.continue();
+            latest = savedAt;
+            cursor.continue(fileKey);
+          };
+        };
+      })));
+      return Object.fromEntries(dates);
+    });
+  }
+
   function revisionInScope(row, scope) {
     return !scope || ((scope.legacyHistory || row.sourceHash === scope.sourceHash) && (row.branchId || DEFAULT_BRANCH) === scope.branchId
       && String(row.accountId || row.collaborationAccountId || 'guest') === scope.accountId && sameContentScope(row, scope));
@@ -2054,6 +2096,7 @@
     listLegacyRevisions: (filepath, language, limit, game) => revisionList(filepath, language, limit, { game, legacyHistory: true }),
     getRevision: revisionGet,
     getLatestRevision: revisionLatest,
+    listLastTranslationEdits,
     getLegacyWorkspace: () => kvGet(KV_WORKSPACE_LEGACY),
     getLegacySource: () => kvGet(KV_SOURCE_LEGACY),
     getLegacyRevisionCount: () => storeCount(STORE_REVISIONS_LEGACY),

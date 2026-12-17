@@ -520,9 +520,26 @@
                 <button v-if="sdTeamOriginalsCursor !== null" @click="sdTeamLoadOriginals(true)" :disabled="sdTeamOriginalsBusy">Show more originals</button>
               </div>
             </details>
-            <details v-if="sdTeamEarlierLocalVersions.length" class="versionOfflineDisclosure">
+            <details v-if="sdTeamEarlierLocalVersions.length" class="versionOfflineDisclosure" :open="sdTeamEarlierVersionsOpen" @toggle="sdTeamEarlierVersionsOpen = $event.target.open">
               <summary>Earlier workspace versions</summary>
-              <div class="versionOfflineDisclosureBody sdTeamOriginals"><ul><li v-for="version in sdTeamEarlierLocalVersions" :key="version.sourceHash"><span><strong>{{ version.name || 'StatDescriptions.zip' }}</strong><small class="versionHash" :title="version.sourceHash">{{ version.sourceHash.slice(0, 16) }}</small></span><div class="versionActions"><button type="button" @click="sdTeamOpenVersion({baselineId:version.sourceHash})" :disabled="sdTeamBusy || managedVersionBusy">Open</button><button type="button" @click="sdTeamUseLocalVersion(version)" :disabled="sdTeamBusy || managedVersionBusy">Use as team source</button></div></li></ul></div>
+              <div class="versionOfflineDisclosureBody sdTeamOriginals">
+                <app-notice v-if="sdTeamEarlierEditsError" tone="error" role="alert">{{ sdTeamEarlierEditsError }}</app-notice>
+                <ul>
+                  <li v-for="version in sdTeamEarlierLocalVersions" :key="version.sourceHash">
+                    <span>
+                      <strong>{{ version.name || 'StatDescriptions.zip' }}</strong>
+                      <small class="versionHash">
+                        <span :title="version.sourceHash">{{ version.sourceHash.slice(0, 16) }}</span>
+                        <template v-for="date in sdTeamNodeDates(version, sdTeamEarlierEdits[version.sourceHash])" :key="date.label"> · {{ date.label }} <time :datetime="date.instant">{{ managedFormatDate(date.instant) }}</time></template>
+                      </small>
+                    </span>
+                    <div class="versionActions">
+                      <button type="button" @click="sdTeamOpenVersion({baselineId: version.sourceHash})" :disabled="sdTeamBusy || managedVersionBusy">Open</button>
+                      <button type="button" @click="sdTeamUseLocalVersion(version)" :disabled="sdTeamBusy || managedVersionBusy">Use as team source</button>
+                    </div>
+                  </li>
+                </ul>
+              </div>
             </details>
             <div v-if="sdTeamRestoreSource" class="sdTeamLink"><label>Choose the original ZIP for {{ sdTeamRestoreSource.version.name || sdTeamRestoreSource.version.sourceHash.slice(0, 16) }} <input type="file" accept=".zip,application/zip" @change="sdTeamRestoreOriginalSelected" :disabled="sdTeamBusy"></label><button type="button" @click="sdTeamRestoreSource = null">Cancel</button></div>
           </template>
