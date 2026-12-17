@@ -104,6 +104,99 @@ test('Local Workbook saves retain the Lookup snapshot without catalog loads or c
   assert.equal(loads, 1);
   assert.equal(host.lookupResultCount, 0, 'Reopening refreshes the existing query against the latest save.');
 });
+
+function localLookup() {
+  const counts = { targets: 0, references: 0 }, adapters = require('../public/contentAdapters.js');
+  const units = Array.from({ length: 24 }, (_, index) => {
+    const row = unit(); row.id += index; row.recordId += index;
+    row.metadata = { Tags: 'blade' };
+    Object.defineProperty(row.fields[0], 'target', { get() { counts.targets++; return 'Original ' + index; } });
+    return row;
+  });
+  const { host, session, api } = harness({
+    session: { mode: 'clienttext', version: { id: 'local:test:workbook' },
+      scope: { accountId: 'alice', game: 'poe2', versionId: 'local:test:workbook', groupId: 'local:test:group', language: 'Thai' },
+      group: { id: 'local:test:group', contentMode: 'clienttext' } },
+    host: { ctUnits: units, ctSaved: {} },
+    window: { ContentAdapters: { ...adapters, clienttext: { ...adapters.clienttext,
+      referenceMetadata(...args) { counts.references++; return adapters.clienttext.referenceMetadata(...args); } } } },
+  });
+  // Observe the real async load started by the watcher, including a render
+  // between activation and publishing the refreshed catalog.
+  let pending;
+  host.lookupLoadCatalog = (...args) => pending = api.mixin.methods.lookupLoadCatalog.apply(host, args);
+  async function reopen() {
+    session.tool = 'dictionary'; api.mixin.watch.lookupPanelActive.call(host, false);
+    api.mixin.watch.lookupResults.call(host, host.lookupResults);
+    pending = null;
+    session.tool = 'lookup'; api.mixin.watch.lookupPanelActive.call(host, true);
+    api.mixin.watch.lookupResults.call(host, host.lookupResults);
+    assert.equal(await pending, true);
+    api.mixin.watch.lookupResults.call(host, host.lookupResults);
+  }
+  return { host, session, api, counts, reopen };
+}
+
+test('returning from Dictionary reuses an unchanged ClientText search and its selected reference', async () => {
+  const { host, counts, reopen } = localLookup();
+  assert.equal(await host.lookupLoadCatalog(), true);
+  host.lookupQuery = 'Blade'; host.lookupApplySearch(); host.lookupPage = 2;
+  const selected = host.lookupVisibleResults[0].key;
+  host.lookupSelect(selected);
+  assert.equal(host.lookupSelectedReference.blocks[0].translation, 'Original 20');
+  const before = { ...counts };
+  assert.ok(before.targets >= host.ctUnits.length);
+  for (let i = 0; i < 3; i++) {
+    await reopen();
+    assert.equal(host.lookupAppliedQuery, 'Blade'); assert.equal(host.lookupCurrentPage, 2);
+    assert.equal(host.lookupSelectedFilepath, selected);
+    assert.equal(host.lookupSelectedReference.blocks[0].translation, 'Original 20');
+    assert.deepEqual(counts, before, 'The same catalog must not rebuild values or reference details.');
+  }
+  assert.equal(before.references, 1, 'Only the selected result needs full reference metadata.');
+});
+
+test('a Saved change refreshes ClientText once even when Lookup renders before its catalog resolves', async () => {
+  const { host, api, counts, reopen } = localLookup();
+  assert.equal(await host.lookupLoadCatalog(), true);
+  host.lookupQuery = 'Blade'; host.lookupApplySearch();
+  host.lookupSelect(host.lookupResults[0].key);
+  host.ctSaved = { [host.ctUnits[0].id]: { values: { Text: 'Newly saved' } } };
+  api.mixin.watch.ctRevision.call(host);
+  assert.equal(host.lookupSelectedReference.blocks[0].translation, 'Original 0');
+  const before = counts.targets;
+  await reopen();
+  assert.equal(host.lookupSelectedReference.blocks[0].translation, 'Newly saved');
+  assert.ok(counts.targets - before <= host.ctUnits.length, 'One activation should scan the corpus at most once.');
+  host.ctUnits = [unit('Replacement workbook')];
+  await reopen();
+  assert.equal(host.lookupResultCount, 1); assert.equal(host.lookupSelectedReference, null);
+  host.lookupSelect(host.lookupResults[0].key);
+  assert.equal(host.lookupSelectedReference.blocks[0].translation, 'Replacement workbook');
+});
+
+test('a changed sibling catalog and a different release cannot reuse the previous ClientText results', async () => {
+  let saved = {};
+  const sibling = unit(), { host, session, api } = harness({ host: { _ctStore: {
+    async getMetadata() { return { state: 'ready', signature: 'same-original' }; },
+    async getUnits() { return [sibling]; }, async getSaved() { return saved; },
+  } } });
+  session.version.contentGroups = [{ id: 'ct', versionId: 'release', contentMode: 'clienttext', language: 'Thai' }];
+  assert.equal(await host.lookupLoadCatalog(), true);
+  host.lookupQuery = 'Original'; host.lookupApplySearch();
+  assert.equal(host.lookupResultCount, 1);
+  saved = { [sibling.id]: { values: { Text: 'Other tab' } } };
+  assert.equal(await host.lookupLoadCatalog(), true);
+  assert.equal(host.lookupResultCount, 0);
+  host.lookupQuery = 'Other tab'; host.lookupApplySearch();
+  assert.equal(host.lookupResultCount, 1);
+  session.tool = 'dictionary'; session.version.id = session.scope.versionId = 'new-release';
+  api.mixin.watch.lookupSessionKey.call(host);
+  session.tool = 'lookup';
+  assert.equal(await host.lookupLoadCatalog(), true);
+  assert.equal(host.lookupResultCount, 0);
+});
+
 test('rendered Lookup filters raw and formatted DNT fields, retains ordinary siblings and target-only markers, and refreshes cached references',()=>{
   const original=unit(),base=original.fields[0];original.fields=[
     {...base,id:'Hidden',name:'Hidden',source:'[DNT] HIDDEN_NEEDLE',target:'Hidden target needle'},

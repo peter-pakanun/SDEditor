@@ -76,13 +76,29 @@ async function lookupSaveCheck(){
         const field=vm.ctFieldsFor(unit)[0],activeSource=EditorReferenceCatalog.activeSource,load=vm.lookupLoadCatalog;
         window.__lookupSaveMetrics={builds:0,loads:0};
         EditorReferenceCatalog.activeSource=(...args)=>{window.__lookupSaveMetrics.builds++;return activeSource(...args);};
-        vm.lookupLoadCatalog=(...args)=>{window.__lookupSaveMetrics.loads++;return load(...args);};
+        vm.lookupLoadCatalog=(...args)=>{window.__lookupSaveMetrics.loads++;return window.__lookupLoad=load(...args);};
         vm.ctTool='lookup';return{unitId:unit.id,fieldId:field.id,query:unit.recordId};
     });
     await page.waitForFunction(()=>{const vm=window.__localApp;return vm.lookupCatalogKey===vm.lookupSessionKey;});
     const search=page.getByRole('searchbox',{name:'Search reference files'}),input=page.locator('[data-ct-target]').first();
     await search.fill(chosen.query);await page.waitForFunction(query=>window.__localApp.lookupAppliedQuery===query,chosen.query);
-    await page.evaluate(fieldId=>{const vm=window.__localApp;vm.lookupSelect(vm.lookupResults.find(entry=>entry.field.id===fieldId).key);},chosen.fieldId);
+    await page.evaluate(({unitId,fieldId})=>{
+        const vm=window.__localApp;
+        vm.lookupSelect(vm.lookupResults.find(entry=>entry.unit.id===unitId && entry.field.id===fieldId).key);
+        window.__lookupRoundTrip={results:vm.lookupResults,reference:vm.lookupSelectedReference};
+    },chosen);
+    for(let i=0;i<3;i++){
+        await page.locator('.sideTabs:visible button').filter({hasText:'Dictionary'}).click();
+        await page.locator('.lookupTab:visible').click();
+        const same=await page.evaluate(async()=>{
+            const vm=window.__localApp,before=window.__lookupRoundTrip;
+            await window.__lookupLoad;await vm.$nextTick();
+            return vm.lookupResults===before.results && vm.lookupSelectedReference===before.reference;
+        });
+        assert.equal(same,true,'Returning to an unchanged workbook must reuse its search and selected reference.');
+    }
+    await page.evaluate(()=>{delete window.__lookupRoundTrip;});
+    reports.push({case:'Dictionary and Lookup round trips reuse the workbook search',units:imported.count});
     for(const theme of ['light','grey','dark','modern-dark']){
         await page.evaluate(theme=>{document.documentElement.setAttribute('data-theme',theme);const vm=window.__localApp;
             window.__lookupBefore={results:vm.lookupResults,reference:vm.lookupSelectedReference,selected:vm.lookupSelectedFilepath,page:vm.lookupPage,...window.__lookupSaveMetrics};},theme);
@@ -316,7 +332,7 @@ async function run(){
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));origin='http://127.0.0.1:'+server.address().port;await launch();
     try{
         await page.goto(origin+'/fixture/blank');await page.evaluate(()=>new Promise((resolve,reject)=>{const req=indexedDB.open('sdeditor',23);req.onupgradeneeded=()=>{const db=req.result;db.createObjectStore('kv',{keyPath:'key'});const revisions=db.createObjectStore('revisions_poe1',{keyPath:'id',autoIncrement:true});revisions.createIndex('by_file_lang_time',['filepath','lang','savedAt']);revisions.createIndex('by_file_time',['filepath','savedAt']);};req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result,tx=db.transaction(['kv','revisions_poe1'],'readwrite');tx.objectStore('kv').put({key:'local-browser-legacy-sentinel',value:{preserve:'legacy SD evidence'}});tx.objectStore('revisions_poe1').put({id:7777,filepath:'fixture/sentinel.txt',lang:'Thai',savedAt:1,translations:['Preserve prior SD history']});tx.oncomplete=()=>{db.close();resolve();};tx.onabort=()=>reject(tx.error);};}));
-        await bootstrap();const legacy=await page.evaluate(async()=>{const db=await OfflineStore.openClientTextDb();return new Promise((resolve,reject)=>{const tx=db.transaction(['kv','revisions_poe1'],'readonly'),a=tx.objectStore('kv').get('local-browser-legacy-sentinel'),b=tx.objectStore('revisions_poe1').get(7777);tx.oncomplete=()=>resolve({version:db.version,kv:a.result,history:b.result});tx.onabort=()=>reject(tx.error);});});assert.equal(legacy.version,25);assert.equal(legacy.kv.value.preserve,'legacy SD evidence');assert.deepEqual(legacy.history.translations,['Preserve prior SD history']);reports.push({case:'native v23 to v25 migration preserves legacy SD KV and history',ok:true});
+        await bootstrap();const legacy=await page.evaluate(async()=>{const db=await OfflineStore.openClientTextDb();return new Promise((resolve,reject)=>{const tx=db.transaction(['kv','revisions_poe1'],'readonly'),a=tx.objectStore('kv').get('local-browser-legacy-sentinel'),b=tx.objectStore('revisions_poe1').get(7777);tx.oncomplete=()=>resolve({version:db.version,kv:a.result,history:b.result});tx.onabort=()=>reject(tx.error);});});assert.equal(legacy.version,29);assert.equal(legacy.kv.value.preserve,'legacy SD evidence');assert.deepEqual(legacy.history.translations,['Preserve prior SD history']);reports.push({case:'native v23 to v29 migration preserves legacy SD KV and history',ok:true});
         if(process.argv.includes('--review-fixes-only')){await reviewFixes();return;}
         if(process.argv.includes('--blank-source-only')){await require('./clienttext-blank-source-local-browser-check.cjs')({page,bootstrap,temp,reports,errors,networkWrites});return;}
         if(process.argv.includes('--use-english-only')){await englishIntentCheck();return;}

@@ -174,10 +174,82 @@
     };
   }
 
+  const sourceScope = source => window.EditorReferenceCatalog?.scopeKey(source.scope) || JSON.stringify(source.scope || {});
+
+  // A fresh catalog array on tab activation need not mean a different workbook.
+  // Compare the actual inputs used to build the snapshot, including the active
+  // Saved overlay, which may already have been refreshed before load completed.
+  function sameWorkbookSources(previous, sources) {
+    return !!sources?.length && sources.length === previous?.length && sources.every((source, index) => {
+      const old = previous[index];
+      return source.mode === 'clienttext' && old.mode === source.mode && sourceScope(old) === sourceScope(source)
+        && old.language === source.language && old.groupId === source.groupId && old.groupLabel === source.groupLabel
+        && old.units === source.units && old.saved === source.saved && old.contextReferences === source.contextReferences;
+    });
+  }
+
+  // One workbook can contain nearly a million fields. Share group information
+  // and retain the search strings and committed target per field. Defer scoped
+  // keys to display and selection, and full context to the selected reference.
+  class WorkbookEntry {
+    constructor(group, unit, field, translation) {
+      this.group = group;
+      this.unit = unit;
+      this.field = field;
+      this.translation = translation;
+      this.pathExactText = foldText(this.filepath + ' ' + this.metadata, true, true);
+      this.pathText = this.pathExactText.toLocaleLowerCase();
+      this.englishExactText = foldText(this.english, true, true);
+      this.englishText = this.englishExactText.toLocaleLowerCase();
+      this.translationExactText = foldText(translation, true, true);
+      this.translationText = this.translationExactText.toLocaleLowerCase();
+    }
+    get mode() { return 'clienttext'; }
+    get literal() { return true; }
+    get language() { return this.group.common.language; }
+    get groupId() { return this.group.common.groupId; }
+    get groupLabel() { return this.group.common.groupLabel; }
+    get key() { return JSON.stringify(['clienttext', this.group.scope, this.unit.id, this.field.id]); }
+    get english() { return String(this.field.source ?? ''); }
+    get filename() { return String(this.unit.recordId); }
+    get filepath() {
+      const { unit, field } = this;
+      return [unit.role, unit.sheet, unit.recordId, field.name || field.id, field.form]
+        .filter(value => value != null && value !== '').join(' · ');
+    }
+    get metadata() {
+      const { unit, field } = this;
+      return [unit.id, field.id, field.kind,
+        ...Object.entries(unit.metadata || {}).flatMap(([name, value]) => [name, String(value ?? '')]),
+        unit.developerNotes].filter(Boolean).join(' ');
+    }
+    get reference() {
+      const { group, unit, field, english, translation } = this;
+      return { ...group.common, filepath: this.filepath, filename: this.filename, lang: this.language, stats: [], isDNT: false,
+        referenceMetadata: window.ContentAdapters?.clienttext?.referenceMetadata(unit, group.contextReferences, { game: group.game }) || [],
+        developerNotes: String(unit.developerNotes ?? ''), blocks: [{ index: 0, fieldId: field.id,
+          label: [field.name || field.id, field.form].filter(Boolean).join(' · '), kind: field.kind, form: field.form,
+          english, translation, isTable: false, englishColumns: [english], translationColumns: [translation] }] };
+    }
+  }
+
+  // Avoid a second workbook-sized map of serialized keys. Only serialize a
+  // candidate with matching IDs, then verify the complete scoped key.
+  function findEntry(entries, key) {
+    if (!entries?.length || !key) return null;
+    let ids;
+    if (key.startsWith('["clienttext",')) {
+      try { ids = JSON.parse(key); } catch { /* A standalone SD path may be arbitrary text. */ }
+    }
+    return entries.find(entry => entry.mode === 'clienttext'
+      ? ids && entry.unit.id === ids[2] && entry.field.id === ids[3] && entry.key === key
+      : (entry.key || entry.filepath) === key);
+  }
+
   function buildCatalogIndex(sources, lang, options = {}) {
     const output = [];
     for (const source of sources || []) {
-      const scope = window.EditorReferenceCatalog?.scopeKey(source.scope) || JSON.stringify(source.scope || {});
+      const scope = sourceScope(source);
       const common = { mode: source.mode, groupId: source.groupId || '', groupLabel: source.groupLabel || '', language: source.language || lang };
       if (source.mode !== 'clienttext') {
         for (const entry of buildIndex(source.descs, lang, source.workspace)) output.push({ ...entry, ...common,
@@ -187,28 +259,13 @@
       if (source.language !== lang) continue;
       const contextReferences = source.contextReferences
         ?? window.ContentAdapters?.clienttext?.cachedContextReferenceIndex?.(source.units);
+      const group = { common, scope, contextReferences, game: source.scope?.game };
       for (const unit of source.units || []) {
         const values = window.ContentAdapters?.clienttext?.values(unit, source.saved?.[unit.id])
           || window.ClientTextState?.valuesFor(unit, source.saved?.[unit.id]) || { ...Object.fromEntries((unit.fields || []).map(field => [field.id, field.target])), ...source.saved?.[unit.id]?.values };
-        const referenceMetadata = window.ContentAdapters?.clienttext?.referenceMetadata(unit, contextReferences, {game:source.scope?.game}) || [];
         for (const field of unit.fields || []) {
           if (!clientTextFieldVisible(field, options.hideDNT)) continue;
-          const filepath = [unit.role, unit.sheet, unit.recordId, field.name || field.id, field.form].filter(value => value != null && value !== '').join(' · ');
-          const english = String(field.source ?? ''), translation = String(values[field.id] ?? '');
-          const metadata = [unit.id, field.id, field.kind,
-            ...Object.entries(unit.metadata || {}).flatMap(([name, value]) => [name, String(value ?? '')]),
-            unit.developerNotes].filter(Boolean).join(' ');
-          const reference = { ...common, filepath, filename: String(unit.recordId), lang, stats: [], isDNT: false,
-            referenceMetadata,
-            developerNotes: String(unit.developerNotes ?? ''), blocks: [{ index: 0, fieldId: field.id,
-              label: [field.name || field.id, field.form].filter(Boolean).join(' · '), kind: field.kind, form: field.form,
-              english, translation, isTable: false, englishColumns: [english], translationColumns: [translation] }] };
-          output.push({ ...common, key: JSON.stringify(['clienttext', scope, unit.id, field.id]),
-            filepath, filename: String(unit.recordId), unit, field, metadata, reference,
-            literal: true, english, translation, pathText: foldText(filepath + ' ' + metadata, true),
-            pathExactText: foldText(filepath + ' ' + metadata, true, true),
-            englishText: foldText(english, true), englishExactText: foldText(english, true, true),
-            translationText: foldText(translation, true), translationExactText: foldText(translation, true, true) });
+          output.push(new WorkbookEntry(group, unit, field, String(values[field.id] ?? '')));
         }
       }
     }
@@ -285,8 +342,8 @@
         const lang = this.lookupActiveLanguage;
         const catalog = this.lookupCatalogSources, key = sessionKey(this), hideDNT = !!this.hideDNT;
         let cache = caches.get(this);
-        if (!cache || cache.lang !== lang || cache.revision !== revision
-          || cache.catalog !== catalog || cache.key !== key || cache.hideDNT !== hideDNT) {
+        const current = cache && cache.lang === lang && cache.revision === revision && cache.key === key && cache.hideDNT === hideDNT;
+        if (!current || cache.catalog !== catalog) {
           // Read raw committed data only when building a requested snapshot.
           // Subscribing to ctSaved/localDescs here would rerun the search on Save.
           const data = dataFor(this), source = raw(data.descs), workspace = raw(data.localDescs);
@@ -295,10 +352,17 @@
           const sources = catalog?.length && this.lookupCatalogKey === key
             ? catalog.map(item => active && item.groupId === active.groupId && item.mode === active.mode ? active : item)
             : active ? [active] : null;
-          cache = { source, workspace, lang, revision, catalog, key, hideDNT,
-            entries: sources ? buildCatalogIndex(sources, lang, {hideDNT}) : sessionFor(this).mode === 'clienttext' ? [] : buildIndex(source, lang, workspace) };
-          cache.byPath = new Map(cache.entries.map(entry => [entry.key || entry.filepath, entry]));
-          caches.set(this, cache);
+          if (current && sameWorkbookSources(cache.sources, sources)) {
+            cache.catalog = catalog;
+          } else {
+            // Release the old index before allocating a replacement, even on
+            // catalog-only changes that didn't increment lookupRevision.
+            caches.delete(this);
+            cache = { source, workspace, lang, revision, catalog, sources, key, hideDNT };
+            cache.entries = sources ? buildCatalogIndex(sources, lang, {hideDNT})
+              : sessionFor(this).mode === 'clienttext' ? [] : buildIndex(source, lang, workspace);
+            caches.set(this, cache);
+          }
         }
         const searchKey = JSON.stringify([this.lookupAppliedQuery, this.lookupScope, this.lookupTranslatedOnly,
           this.lookupCaseSensitive, this.lookupModeFilter, this.lookupGroupFilter]);
@@ -346,11 +410,16 @@
         if (!lookupActive(this) || !this.lookupSelectedFilepath) return null;
         // Depend on the active index as well as the live text, so refreshed saved
         // translations update both matching results and the selected reference.
-        this.lookupResults;
-        const entry = caches.get(this)?.byPath.get(this.lookupSelectedFilepath);
-        if (entry?.mode === 'clienttext' && !clientTextFieldVisible(entry.field, this.hideDNT)) return null;
-        return entry?.reference || (entry ? { ...buildReference(entry.desc, this.lookupActiveLanguage, entry.local),
-          mode: entry.mode || 'statdescription', groupId: entry.groupId || '', groupLabel: entry.groupLabel || '' } : null);
+        const entry = findEntry(this.lookupResults, this.lookupSelectedFilepath);
+        if (!entry) return null;
+        if (entry.mode === 'clienttext') {
+          if (!clientTextFieldVisible(entry.field, this.hideDNT)) return null;
+          const cache = caches.get(this);
+          if (cache.selected?.entry !== entry) cache.selected = { entry, reference: entry.reference };
+          return cache.selected.reference;
+        }
+        return { ...buildReference(entry.desc, this.lookupActiveLanguage, entry.local),
+          mode: entry.mode || 'statdescription', groupId: entry.groupId || '', groupLabel: entry.groupLabel || '' };
       },
     },
     watch: {
@@ -358,11 +427,11 @@
       localDescs() { this.invalidateEditorLookupIndex(); },
       lang() { this.invalidateEditorLookupIndex(); },
       hideDNT: {flush:'sync',handler() {
-        const selected = caches.get(this)?.byPath.get(this.lookupSelectedFilepath);
+        const selected = findEntry(caches.get(this)?.results, this.lookupSelectedFilepath);
         if (selected?.mode === 'clienttext' && !clientTextFieldVisible(selected.field, this.hideDNT)) this.lookupSelectedFilepath = '';
         this.invalidateEditorLookupIndex(true);
         if (lookupActive(this) && this.lookupSelectedFilepath
-          && !this.lookupResults.some(entry => (entry.key || entry.filepath) === this.lookupSelectedFilepath)) this.lookupSelectedFilepath = '';
+          && !findEntry(this.lookupResults, this.lookupSelectedFilepath)) this.lookupSelectedFilepath = '';
       }},
       lookupLanguage() { this.lookupCopyStatus = ''; this.lookupCancelPreparation(); this.lookupApplySearch(); this.lookupLoadCatalog(); },
       lookupSelectedFilepath() { this.lookupCopyStatus = ''; },
@@ -381,7 +450,7 @@
       },
       lookupResults(results) {
         if (lookupActive(this) && this.lookupSelectedFilepath
-          && !results.some(entry => (entry.key || entry.filepath) === this.lookupSelectedFilepath)) this.lookupSelectedFilepath = '';
+          && !findEntry(results, this.lookupSelectedFilepath)) this.lookupSelectedFilepath = '';
       },
     },
     beforeUnmount() { clearTimeout(this._editorLookupSearchTimer); this.lookupCancelPreparation(); this._editorReferenceCatalog?.dispose(); caches.delete(this); languageCaches.delete(this); dirtyIndexes.delete(this); },
@@ -437,9 +506,8 @@
           this.lookupCatalogSources = mark(result.sources); this.lookupCatalogGroups = result.groups;
           this.lookupMissingReferences = result.missing; this.lookupCatalogKey = key;
           if (options.prepare || result.errors.length) this.lookupPreparationError = result.errors.join('\n');
-          // The new catalog already invalidates search results by identity.
-          // Consume pending edits without scanning the same SD files twice
-          // when opening Lookup and then receiving the reference list.
+          // Consume pending edits. lookupResults checks the loaded sources
+          // against any snapshot built while the catalog was loading.
           this.lookupRefreshIndex();
           return !result.errors.length;
         } catch (error) {
@@ -491,12 +559,12 @@
         this.lookupAppliedQuery = this.lookupQuery;
         this.lookupPage = 1;
         if (lookupActive(this) && this.lookupSelectedFilepath
-          && !this.lookupResults.some(entry => (entry.key || entry.filepath) === this.lookupSelectedFilepath)) this.lookupSelectedFilepath = '';
+          && !findEntry(this.lookupResults, this.lookupSelectedFilepath)) this.lookupSelectedFilepath = '';
         const key = sessionKey(this);
         this.$nextTick(() => { const list = componentRef(this, 'lookupResultsList'); if (sessionKey(this) === key && list) list.scrollTop = 0; });
       },
       lookupSelect(filepath) {
-        if (filepath === this.lookupSelectedFilepath || !this.lookupResults.some(entry => (entry.key || entry.filepath) === filepath)) return;
+        if (filepath === this.lookupSelectedFilepath || !findEntry(this.lookupResults, filepath)) return;
         this.lookupSelectedFilepath = filepath;
         const key = sessionKey(this);
         this.$nextTick(() => {

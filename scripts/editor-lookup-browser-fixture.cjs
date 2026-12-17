@@ -90,15 +90,20 @@ async function run() {
         const page = await context.newPage(), failures = [], requests = [];
         page.on('pageerror', error => failures.push(error.message)); page.on('request', request => requests.push({ url: request.url(), method: request.method() }));
         await page.goto(origin + '/?cloudApi=' + encodeURIComponent(apiOrigin));
-        await page.waitForFunction(() => window.__lookupFixtureApp?.offlineStoreReady && window.__lookupFixtureApp?._cloud?.state);
+        await page.waitForFunction(() => {
+            const vm = window.__lookupFixtureApp;
+            return vm?.offlineStoreReady && vm.startupReady && vm._cloud?.state && !vm._cloudInitializing && !vm._cloudApplying;
+        });
         await page.evaluate(async ({ secret, version, group }) => {
             const vm = window.__lookupFixtureApp;
             const response = await fetch('/fixture/session', { method: 'POST', headers: { 'X-Fixture-Key': secret } });
             await vm._cloud.acceptLogin(await response.json()); await vm.cloudApply(vm._cloud.snapshot());
-            vm.lang = 'French'; vm.needsInitialSettings = false; vm.showSetting = false; vm.inlineEditor = false;
-            await vm.saveSettings(); await OfflineStore.setMigratedFromSingleVersion(true);
+            await vm._cloud.importLocal({ ...vm.cloudPayload(), lang: 'French', inlineEditor: false });
+            await vm.cloudApply(vm._cloud.snapshot());
+            vm.needsInitialSettings = false; vm.showSetting = false;
+            await OfflineStore.setMigratedFromSingleVersion(true);
             await vm.activateGameVersion('poe2', { checkMigration: false }); await vm.managedReadDetails(version.id, false);
-            await vm.managedOpenStatGroup(version, group, 'French');
+            if (!await vm.managedOpenStatGroup(version, group, 'French')) throw new Error('Could not open fixture source. ' + vm.managedVisibleError);
         }, { secret, version, group: sdGroup });
         await page.getByRole('button', { name: 'Open full editor for fire.txt', exact: true }).click();
         await page.getByRole('button', { name: 'Lookup', exact: true }).click();
@@ -112,6 +117,7 @@ async function run() {
         let held, release;
         const entered = new Promise(done => { held = done; }), pending = new Promise(done => { release = done; });
         await page.route(apiOrigin + '/v1/content-groups/' + first.id + '/assets/normal/original', async route => { held(); await pending; await route.continue().catch(() => {}); });
+        await panel.getByRole('button', { name: 'Lookup filters' }).click();
         await panel.getByRole('button', { name: /Prepare missing references/ }).click(); await entered;
         await panel.getByRole('button', { name: 'Cancel', exact: true }).click(); release();
         await page.waitForFunction(() => !window.__lookupFixtureApp.lookupPreparing);
@@ -154,6 +160,7 @@ async function run() {
         await page.getByRole('button', { name: 'Lookup', exact: true }).click();
         await page.waitForFunction(() => window.__lookupFixtureApp.ctTool === 'lookup' && window.__lookupFixtureApp.lookupCatalogSources.length === 3);
         const ctPanel = page.locator('#ctFullEditorSidebarHost #editorLookupPanel');
+        await ctPanel.getByRole('button', { name: 'Lookup filters' }).click();
         await ctPanel.locator('#editorLookupMode').selectOption('statdescription'); await ctPanel.locator('#editorLookupSearch').fill('Blade');
         await page.waitForFunction(() => window.__lookupFixtureApp.lookupAppliedQuery === 'Blade' && window.__lookupFixtureApp.lookupResultCount === 1);
         await ctPanel.locator('.lookupResult').click();
