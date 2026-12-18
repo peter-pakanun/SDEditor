@@ -10,7 +10,8 @@ const sd = (text = 'Blade damage', target = 'Saved blade') => ({ filepath: 'same
 const unit = (target = 'Original') => ({ id: '["normal","Sheet","same"]', role: 'normal', sheet: 'Sheet', recordId: 'same',
   developerNotes: 'Developer note', fields: [{ id: 'Text', name: 'Text', kind: 'text', source: 'Blade damage', target }] });
 function harness(options = {}) {
-  const window = { ClientTextCodec: require('../public/clientTextCodec.js'), ClientTextUI: {isDNTSource: require('../public/clientTextUi.js').isDNTSource}, ContentAdapters: require('../public/contentAdapters.js'), ...options.window };
+  const window = { ClientTextCodec: require('../public/clientTextCodec.js'), ClientTextUI: {isDNTSource: require('../public/clientTextUi.js').isDNTSource},
+    ClientTextReferences: { teamAccess: () => true, matchesOriginal: () => true }, ContentAdapters: require('../public/contentAdapters.js'), ...options.window };
   const context = vm.createContext({ window, AbortController, setTimeout, clearTimeout });
   for (const name of ['editorReferenceCatalog.js', 'editorLookup.js']) vm.runInContext(fs.readFileSync(path.join(publicDir, name), 'utf8'), context, { filename: name });
   const api = window.EditorLookup;
@@ -21,7 +22,7 @@ function harness(options = {}) {
   const host = Object.assign(api.mixin.data(), api.mixin.methods, {
     descs: [sd()], localDescs: { descs: [] }, lang: 'Thai', sideTab: 'dictionary', editorToolsVisible: false,
     editorBlocks: [{ translation: 'Never a reference draft' }], ctValues: { Text: 'Never a ClientText draft' },
-    editorLookupSession: () => session, managedOnlineAvailable: false,
+    editorLookupSession: () => session, managedOnlineAvailable: false, gameVersion: session.scope.game, cloudProfileId: session.scope.accountId,
     $refs: {}, $nextTick(callback) { callback?.(); return Promise.resolve(); },
   }, options.host);
   for (const [name, getter] of Object.entries(api.mixin.computed)) Object.defineProperty(host, name, { get: () => getter.call(host) });
@@ -154,6 +155,193 @@ test('returning from Dictionary reuses an unchanged ClientText search and its se
     assert.deepEqual(counts, before, 'The same catalog must not rebuild values or reference details.');
   }
   assert.equal(before.references, 1, 'Only the selected result needs full reference metadata.');
+});
+
+test('CT ranks text before metadata and groups exact pairs across the active Dictionary and workbook only', async () => {
+  const { host, session } = localLookup();
+  const word = { _id: 'game', gameScope: 'poe2', find: 'Vorana', replace: 'วอรานา',
+    tlnote: 'Boss', alts: [{ find: 'Knight', replace: 'อัศวิน' }] };
+  const active = require('../public/dictionaryScope.js').activeEntries([word,
+    { find: 'Vorana', replace: 'Shadowed entry' }, { gameScope: 'poe1', find: 'Other game', replace: 'Vorana' }], 'poe2');
+  host.getActiveDictionaryEntries = () => active;
+  const row = (recordId, source, target) => ({ ...unit(), recordId, id: recordId, fields: [
+    { ...unit().fields[0], source, target, form: 'Feminine', id: 'Text:Feminine' }] });
+  host.ctUnits = [row('Vorana-id', 'Other', 'Other'), row('one', 'Vorana', 'วอรานา'),
+    row('two', 'Vorana', 'วอรานา'), row('three', 'Vorana', 'วอรานา '), row('four', 'vorana', 'วอรานา')];
+  await host.lookupLoadCatalog();
+  host.lookupQuery = 'Vorana'; host.lookupApplySearch();
+  assert.equal(host.lookupResults.length, 6);
+  assert.equal(host.lookupResultCount, 4);
+  assert.equal(host.lookupVisibleResults[0].count, 3);
+  assert.equal(host.lookupVisibleResults.at(-1).filename, 'Vorana-id');
+  host.lookupSelect(host.lookupVisibleResults[0].key);
+  assert.equal(host.lookupSelectedReference.mode, 'dictionary');
+  assert.equal(host.lookupSelectedPair.items.length, 3);
+  host.lookupSelect(host.lookupSelectedPair.items[2].key, true);
+  assert.equal(host.lookupSelectedReference.filename, 'two');
+  assert.equal(host.lookupVisibleResults[0].active, true);
+  const event = { currentTarget: {} };
+  let compared;
+  host.ctOpenVersionCompare = (options, control) => { compared = options; assert.equal(control, event); };
+  await host.lookupCompareVersion(event);
+  assert.equal(compared.unit, host.ctUnits[2]); assert.equal(compared.field, host.ctUnits[2].fields[0]);
+  assert.equal(compared.value, 'วอรานา'); assert.equal(compared.scope.groupId, session.scope.groupId);
+  assert.equal(compared.language, 'Thai');
+  host.lookupScope = 'translation'; host.lookupQuery = 'อัศวิน'; host.lookupApplySearch();
+  assert.equal(host.lookupResultCount, 1); assert.equal(host.lookupResults[0].english, 'Knight');
+  word.alts[0].replace = 'Changed'; host.editorDictionaryRevision = 1;
+  assert.equal(host.lookupResultCount, 0, 'A Dictionary edit refreshes its own results');
+  host.lookupScope = 'all'; host.lookupQuery = 'Vorana'; host.lookupCaseSensitive = true; host.lookupApplySearch();
+  assert.equal(host.lookupResultCount, 3);
+  assert.equal(host.ctValues.Text, 'Never a ClientText draft');
+});
+
+test('recent CT searches stay bounded, local and separate by authenticated account, game, workbook, group and language', () => {
+  const map = new Map(), storage = { getItem: key => map.get(key), setItem: (key, value) => map.set(key, value) };
+  const { host, window, session } = harness({ window: { localStorage: storage }, session: { mode: 'clienttext' } });
+  for (let i = 0; i < 12; i++) { host.lookupQuery = 'query ' + i; host.lookupApplySearch(); }
+  assert.equal(host.lookupRecent.length, 8);
+  host.lookupRecallQuery({ target: { value: 'query 7' } });
+  assert.equal(host.lookupAppliedQuery, 'query 7'); assert.equal(host.lookupRecent[0], 'query 7');
+  for (const [object, prop, value] of [[session.scope, 'accountId', 'other'], [host, 'cloudUser', {id:'other'}],
+    [session.scope, 'game', 'poe1'], [session.scope, 'versionId', 'new'], [session.scope, 'sourceHash', 'other'],
+    [host, 'lookupGroupFilter', 'sibling'], [host, 'lookupLanguage', 'German']]) {
+    const before = object[prop]; object[prop] = value;
+    assert.equal(host.lookupRecent.length, 0, prop); object[prop] = before;
+  }
+  assert.equal(host.lookupRecent[0], 'query 7');
+  Object.defineProperty(window, 'localStorage', { get() { throw new Error('Private browsing'); } });
+  host.lookupQuery = 'Local'; host.lookupApplySearch();
+  assert.equal(host.lookupRecent.length, 0); assert.equal(host.lookupAppliedQuery, 'Local');
+});
+
+function groupedLookup(store) {
+  const group = { id: 'open', versionId: 'release', contentMode: 'clienttext', language: 'Thai' };
+  const session = { mode: 'clienttext', group,
+    scope: { accountId: 'alice', game: 'poe2', branchId: 'default', versionId: 'release', groupId: 'open', language: 'Thai' },
+    version: { id: 'release', game: 'poe2', branchId: 'default', contentGroups: [group, { ...group, id: 'other' },
+      { ...group, id: 'forbidden', language: 'German' }, { ...group, id: 'earlier', versionId: 'older' }] } };
+  return harness({ session, host: { ctUnits: [unit('Active')], ctSaved: {}, _ctStore: store, managedOnlineAvailable: true,
+    cloudSignedIn: true, cloudUser: {id:'alice',language:'Thai',role:'translator'} } });
+}
+
+test('CT group choice precedes reads, streams only the selected sibling, and preserves the query and draft', async () => {
+  const original = unit(), calls = [];
+  let ready = false, revision = 0, compared;
+  const { host, api, session } = groupedLookup({
+    async getMetadata(scope) { calls.push('metadata:' + scope.groupId); return ready && { ...scope, state: 'ready', signature: 'original', lookupRevision: revision }; },
+    async scanReference(scope, visit, { guard }) {
+      assert.ok(guard()); calls.push('scan:' + scope.groupId);
+      visit([original], { [original.id]: { values: { Text: revision ? 'Changed' : '' } } });
+    },
+    async getUnit(scope, id) { assert.equal(id, original.id); calls.push('unit:' + scope.groupId); return original; },
+    getUnits() { assert.fail('No whole workbook'); }, getSaved() { assert.fail('No aggregate Saved read'); },
+  });
+  host.ctPrepareLookupGroup = async ({group, scope, current}) => {
+    assert.ok(current()); assert.equal(scope.groupId, group.id); calls.push('prepare:' + group.id); ready = true;
+  };
+  host.ctOpenVersionCompare = spec => { compared = spec; };
+  await host.lookupLoadCatalog();
+  host.lookupQuery = 'Blade'; host.lookupApplySearch();
+  assert.deepEqual(plain(host.lookupGroups.map(group => group.id)), ['other']);
+  assert.equal(host.lookupResults[0].translation, 'Active'); assert.deepEqual(calls, []);
+  host.lookupGroupFilter = 'other'; await api.mixin.watch.lookupGroupFilter.call(host);
+  assert.equal(host.lookupResultCount, 0); assert.equal(host.lookupPreparationAvailable, true);
+  assert.deepEqual(calls, ['metadata:other']);
+  assert.equal(await host.lookupPrepareReferences(), true); assert.equal(host.lookupResults[0].translation, '');
+  assert.deepEqual(calls.slice(1), ['metadata:other','prepare:other','metadata:other','scan:other']);
+  const same = host.lookupResults;
+  host.lookupSelect(same[0].key);
+  assert.equal(same[0].unit.fields, undefined, 'Search does not retain whole sibling records');
+  await host.lookupCompareVersion({ currentTarget: {} });
+  assert.equal(compared.unit, original); assert.equal(compared.field, original.fields[0]);
+  assert.equal(compared.value, ''); assert.equal(compared.scope.groupId, 'other');
+  session.tool = 'dictionary'; api.mixin.watch.lookupPanelActive.call(host, false);
+  session.tool = 'lookup'; await host.lookupLoadCatalog();
+  assert.equal(host.lookupResults, same); assert.equal(calls.filter(item => item === 'scan:other').length, 1);
+  revision++; await host.lookupLoadCatalog();
+  assert.equal(host.lookupResults[0].translation, 'Changed');
+  host.lookupGroupFilter = ''; await api.mixin.watch.lookupGroupFilter.call(host);
+  assert.equal(host.lookupResults[0].translation, 'Active'); assert.equal(host.lookupSelectedKey, '');
+  assert.equal(host.lookupAppliedQuery, 'Blade'); assert.equal(host.ctValues.Text, 'Never a ClientText draft');
+  assert.equal(host.lookupCatalogSources.length, 1);
+});
+
+test('CT scans defer until a query and discard a stale group or revoked language before publishing', async () => {
+  let entered = deferred(), pending = deferred(), scans = 0;
+  const {host, api} = groupedLookup({
+    async getMetadata(scope) { return { ...scope, state: 'ready', signature: 'other' }; },
+    async scanReference(scope, visit, { guard }) {
+      scans++; entered.resolve(); await pending.promise;
+      assert.equal(guard(), false); visit([unit('Stale')], {});
+    },
+  });
+  host.lookupGroupFilter = 'other'; await api.mixin.watch.lookupGroupFilter.call(host); assert.equal(scans, 0);
+  let last;
+  host.lookupLoadCatalog = options => last = api.mixin.methods.lookupLoadCatalog.call(host, options);
+  host.lookupQuery = 'Blade'; host.lookupApplySearch(); await entered.promise;
+  const first = last;
+  host.lookupGroupFilter = ''; await api.mixin.watch.lookupGroupFilter.call(host);
+  pending.resolve(); assert.equal(await first, false);
+  assert.equal(host.lookupResults[0].translation, 'Active');
+  entered = deferred(); pending = deferred(); host.lookupGroupFilter = 'other';
+  const second = api.mixin.watch.lookupGroupFilter.call(host); await entered.promise;
+  host.cloudUser.language = 'German'; pending.resolve();
+  assert.equal(await second, false); assert.equal(host.lookupResultCount, 0);
+  assert.equal(host.lookupScanning, false);
+});
+
+test('CT rejects stale access and mismatched reference metadata before touching original rows', async () => {
+  let calls = 0;
+  const {host, window} = groupedLookup({
+    async getMetadata(scope) { calls++; return { ...scope, state: 'ready', accountId: 'someone-else' }; },
+    async scanReference() { assert.fail('Wrong account'); },
+  });
+  window.ClientTextReferences = require('../public/clientTextReferences.js');
+  host.lookupGroupFilter = 'other'; host.lookupQuery = 'Blade'; host.lookupApplySearch();
+  assert.equal(await host.lookupLoadCatalog(), false);
+  assert.match(host.lookupPreparationError, /cached original/); assert.equal(calls, 1);
+  host.cloudSignedIn = false;
+  assert.equal(await host.lookupLoadCatalog(), false); assert.equal(calls, 1);
+  assert.equal(host.lookupRecent.length, 0); assert.equal(host.lookupResultCount, 0);
+});
+
+test('a manager using a different reference language keeps the active Dictionary language distinct', async () => {
+  const {host, window} = groupedLookup({
+    async getMetadata(scope) { return { ...scope, state:'ready', signature:'German-file' }; },
+    async scanReference(scope, visit) { assert.equal(scope.language, 'German'); visit([unit()], {}); },
+  });
+  window.ClientTextReferences.teamAccess = require('../public/clientTextReferences.js').teamAccess;
+  host.cloudUser.role = 'manager'; host.cloudCanAccessAllLanguages = true;
+  const words = [{find:'Blade damage',replace:'Original'}];
+  host.getActiveDictionaryEntries = () => words;
+  host.lookupLanguage = 'German'; host.lookupGroupFilter = 'forbidden';
+  host.lookupQuery = 'Blade'; host.lookupApplySearch();
+  assert.equal(await host.lookupLoadCatalog(), true);
+  assert.equal(host.lookupResultCount, 2, 'The same strings in different languages are separate pairs');
+  host.lookupSelect(host.lookupResults[0].key);
+  assert.equal(host.lookupSelectedReference.lang, 'Thai');
+  host.lookupSelect(host.lookupResults[1].key);
+  assert.equal(host.lookupSelectedReference.lang, 'German');
+});
+
+test('a selected SD sibling reuses its original and unchanged index until switching groups', async () => {
+  let reads = 0, saved = 'Saved';
+  const {host, window, session, api} = groupedLookup({});
+  session.version.contentGroups.push({id:'sd',versionId:'release',contentMode:'statdescription',sourceHash:'original'});
+  window.OfflineStore = {
+    async getVersionSource() { reads++; return [sd()]; },
+    async getVersionWorkspace() { return {descs:[sd('Blade damage', saved)]}; },
+  };
+  const select = id => { host.lookupGroupFilter = id; return api.mixin.watch.lookupGroupFilter.call(host); };
+  host.lookupQuery = 'Blade'; host.lookupApplySearch();
+  await select('sd');
+  const initial = host.lookupResults;
+  assert.equal(initial[0].translation, 'Saved');
+  await host.lookupLoadCatalog(); assert.equal(host.lookupResults, initial);
+  saved = 'Another tab'; await host.lookupLoadCatalog();
+  assert.equal(host.lookupResults[0].translation, saved); assert.equal(reads, 1);
+  await select(''); await select('sd'); assert.equal(reads, 2);
 });
 
 test('a Saved change refreshes ClientText once even when Lookup renders before its catalog resolves', async () => {

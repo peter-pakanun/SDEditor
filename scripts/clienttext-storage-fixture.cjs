@@ -19,7 +19,10 @@ function fixture(dependencies = {}) {
             return {get:id=>run('get',id,()=>clone(working.get(name).get(id))),
                 getAll:(query,count)=>run('getAll',{query,count},()=>[...working.get(name).values()].filter(row=>matches(row.key,query)).sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0).slice(0,count).map(clone)),
                 put:row=>run('put',row.key,()=>{if(mode!=='readwrite')throw new Error('Readonly write');working.get(name).set(row.key,clone(row));writes.push({name,key:row.key});return row.key;}),
-                delete:id=>run('delete',id,()=>{if(mode!=='readwrite')throw new Error('Readonly delete');working.get(name).delete(id);writes.push({name,key:id});}),
+                delete:id=>run('delete',id,()=>{if(mode!=='readwrite')throw new Error('Readonly delete');
+                    if(id?.lower!==undefined){for(const k of working.get(name).keys())if(matches(k,id))working.get(name).delete(k);}
+                    else working.get(name).delete(id);
+                    writes.push({name,key:id});}),
                 index:index=>({count:value=>run('index.count',value,()=>[...working.get(name).values()].filter(row=>indexMatches(row,index,value)).length),
                     getAll:value=>run('index.getAll',value,()=>[...working.get(name).values()].filter(row=>indexMatches(row,index,value)).map(clone)),
                     getAllKeys:value=>run('index.getAllKeys',value,()=>[...working.get(name).values()].filter(row=>indexMatches(row,index,value)).map(row=>row.key))})};

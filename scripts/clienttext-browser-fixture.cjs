@@ -160,7 +160,8 @@ async function run() {
     const config = loadConfig({ ADMIN_GOOGLE_SUB: 'fixture-admin', FRONTEND_ORIGIN: origin, API_PUBLIC_URL: 'http://127.0.0.1:1', DATA_DIR: directory, DATABASE_PATH: ':memory:' });
     const database = openDatabase(':memory:'), store = new CloudStore(database, config);
     store.registerIdentity({ sub: 'fixture-admin', email: 'admin@fixture.example', name: 'ClientText Fixture Admin' });
-    const managerAccessOnly = process.argv.includes('--manager-access-only');
+    const versionCompareOnly = process.argv.includes('--version-compare-only');
+    const managerAccessOnly = process.argv.includes('--manager-access-only') || versionCompareOnly;
     if (managerAccessOnly) {
         store.registerIdentity({ sub: 'fixture-manager', email: 'manager@fixture.example', name: 'ClientText Fixture Manager' });
         store.assignRole('fixture-admin', 'fixture-manager', 'manager');
@@ -224,13 +225,13 @@ async function run() {
         const bootstrap = async (target=page, account='admin') => {
             await target.goto(origin + '/?cloudApi=' + encodeURIComponent(apiOrigin));
             await target.waitForFunction(() => window.__clientFixtureApp?.offlineStoreReady && window.__clientFixtureApp?._cloud?.state, { timeout: 30000 });
-            await target.evaluate(async ({ secret, account, classOnly }) => {
+            await target.evaluate(async ({ secret, account, classOnly, versionCompareOnly }) => {
                 const vm = window.__clientFixtureApp, response = await fetch('/fixture/session?account=' + encodeURIComponent(account), { method: 'POST', headers: { 'X-Fixture-Key': secret } });
                 await vm._cloud.acceptLogin(await response.json()); await vm.cloudApply(vm._cloud.snapshot());
                 vm.needsInitialSettings = false; vm.showSetting = false;
-                if(classOnly){
-                    // Seed German and its Dictionary view together for the retained workbook fixture.
-                    await vm._cloud.importLocal({...vm.cloudPayload(),lang:'German',inlineEditor:false,autoOpenNextFile:false,mapClientTextClassNames:false});
+                if(classOnly || versionCompareOnly){
+                    // Seed the requested language and its Dictionary view together.
+                    await vm._cloud.importLocal({...vm.cloudPayload(),lang:versionCompareOnly?'Thai':'German',inlineEditor:false,autoOpenNextFile:false,mapClientTextClassNames:false});
                     await vm.cloudApply(vm._cloud.snapshot());
                 }else{
                     vm.lang = 'French'; vm.inlineEditor = false;
@@ -240,9 +241,13 @@ async function run() {
                 await vm.activateGameVersion('poe2', { checkMigration: false });
                 const report = vm.ctReport.bind(vm); window.__ctProgressEvents = [];
                 vm.ctReport = value => { window.__ctProgressEvents.push(JSON.parse(JSON.stringify(value))); report(value); };
-            }, { secret, account, classOnly });
+            }, { secret, account, classOnly, versionCompareOnly });
             await target.getByRole('region', { name: 'Source versions' }).waitFor();
         };
+        if (versionCompareOnly) {
+            await require('./clienttext-references-browser-check.cjs')({page, api, bootstrap, normal, JSZip, Codec, ClientState, failures});
+            return;
+        }
         await bootstrap(page, managerAccessOnly ? 'manager' : 'admin');
         if(process.argv.includes('--row-click-only')){
             await require('./clienttext-row-click-browser-check.cjs')({page,files,failures});

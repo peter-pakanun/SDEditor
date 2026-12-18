@@ -8,6 +8,7 @@
   const caches = new WeakMap();
   const languageCaches = new WeakMap();
   const dirtyIndexes = new WeakSet();
+  const mark = value => typeof Vue !== 'undefined' && Vue.markRaw ? Vue.markRaw(value) : value;
   const raw = value => typeof Vue !== 'undefined' && Vue.toRaw ? Vue.toRaw(value) : value;
   const dataFor = model => raw(model.$data || model);
   const sessionFor = model => window.EditorReferenceCatalog?.sessionFor(model) || (typeof model.editorLookupSession === 'function'
@@ -182,9 +183,10 @@
   function sameWorkbookSources(previous, sources) {
     return !!sources?.length && sources.length === previous?.length && sources.every((source, index) => {
       const old = previous[index];
-      return source.mode === 'clienttext' && old.mode === source.mode && sourceScope(old) === sourceScope(source)
+      return old === source || source.mode === 'clienttext' && old.mode === source.mode && sourceScope(old) === sourceScope(source)
         && old.language === source.language && old.groupId === source.groupId && old.groupLabel === source.groupLabel
-        && old.units === source.units && old.saved === source.saved && old.contextReferences === source.contextReferences;
+        && old.units === source.units && old.saved === source.saved && old.contextReferences === source.contextReferences
+        && old.entries === source.entries && old.revision === source.revision;
     });
   }
 
@@ -197,12 +199,9 @@
       this.unit = unit;
       this.field = field;
       this.translation = translation;
-      this.pathExactText = foldText(this.filepath + ' ' + this.metadata, true, true);
-      this.pathText = this.pathExactText.toLocaleLowerCase();
-      this.englishExactText = foldText(this.english, true, true);
-      this.englishText = this.englishExactText.toLocaleLowerCase();
-      this.translationExactText = foldText(translation, true, true);
-      this.translationText = this.translationExactText.toLocaleLowerCase();
+      this.pathText = foldText(this.filepath + ' ' + this.metadata, true);
+      this.englishText = foldText(this.english, true);
+      this.translationText = foldText(translation, true);
     }
     get mode() { return 'clienttext'; }
     get literal() { return true; }
@@ -211,6 +210,11 @@
     get groupLabel() { return this.group.common.groupLabel; }
     get key() { return JSON.stringify(['clienttext', this.group.scope, this.unit.id, this.field.id]); }
     get english() { return String(this.field.source ?? ''); }
+    // Case-sensitive searches are optional. Don't retain three additional
+    // normalized strings for every field in a large workbook.
+    get pathExactText() { return foldText(this.filepath + ' ' + this.metadata, true, true); }
+    get englishExactText() { return foldText(this.english, true, true); }
+    get translationExactText() { return foldText(this.translation, true, true); }
     get filename() { return String(this.unit.recordId); }
     get filepath() {
       const { unit, field } = this;
@@ -228,7 +232,7 @@
       return { ...group.common, filepath: this.filepath, filename: this.filename, lang: this.language, stats: [], isDNT: false,
         referenceMetadata: window.ContentAdapters?.clienttext?.referenceMetadata(unit, group.contextReferences, { game: group.game }) || [],
         developerNotes: String(unit.developerNotes ?? ''), blocks: [{ index: 0, fieldId: field.id,
-          label: [field.name || field.id, field.form].filter(Boolean).join(' · '), kind: field.kind, form: field.form,
+          label: field.name || field.id, kind: field.kind, form: field.form,
           english, translation, isTable: false, englishColumns: [english], translationColumns: [translation] }] };
     }
   }
@@ -247,7 +251,7 @@
   }
 
   function buildCatalogIndex(sources, lang, options = {}) {
-    const output = [];
+    const output = options.output || [];
     for (const source of sources || []) {
       const scope = sourceScope(source);
       const common = { mode: source.mode, groupId: source.groupId || '', groupLabel: source.groupLabel || '', language: source.language || lang };
@@ -257,19 +261,121 @@
         continue;
       }
       if (source.language !== lang) continue;
+      if (source.scan && !source.units) return source.entries || [];
       const contextReferences = source.contextReferences
         ?? window.ContentAdapters?.clienttext?.cachedContextReferenceIndex?.(source.units);
-      const group = { common, scope, contextReferences, game: source.scope?.game };
+      const group = { common, scope, contextReferences, game: source.scope?.game, sourceScope: source.scope, scan: source.scan };
       for (const unit of source.units || []) {
-        const values = window.ContentAdapters?.clienttext?.values(unit, source.saved?.[unit.id])
-          || window.ClientTextState?.valuesFor(unit, source.saved?.[unit.id]) || { ...Object.fromEntries((unit.fields || []).map(field => [field.id, field.target])), ...source.saved?.[unit.id]?.values };
+        const saved = source.saved?.get?.(unit.id) || source.saved?.[unit.id];
+        const values = window.ContentAdapters?.clienttext?.values(unit, saved)
+          || window.ClientTextState?.valuesFor(unit, saved) || { ...Object.fromEntries((unit.fields || []).map(field => [field.id, field.target])), ...saved?.values };
+        // A streamed reference must not retain whole original units, cells,
+        // Saved rows or batch arrays. Read the real unit by ID for comparison.
+        const record = source.scan ? { id: unit.id, role: unit.role, sheet: unit.sheet, recordId: unit.recordId,
+          metadata: unit.metadata, developerNotes: unit.developerNotes } : unit;
         for (const field of unit.fields || []) {
           if (!clientTextFieldVisible(field, options.hideDNT)) continue;
-          output.push(new WorkbookEntry(group, unit, field, String(values[field.id] ?? '')));
+          const column = source.scan ? { id: field.id, name: field.name, kind: field.kind, form: field.form, source: field.source } : field;
+          output.push(new WorkbookEntry(group, record, column, String(values[field.id] ?? '')));
         }
       }
     }
     return output;
+  }
+
+  function dictionaryIndex(entries, language) {
+    const output = [];
+    for (let index = 0; index < entries.length; index++) {
+      const word = entries[index];
+      if (!word) continue;
+      const append = (row, alternate) => {
+        const english = String(row?.find || ''), translation = String(row?.replace || '');
+        if (!english && !translation) return;
+        const label = alternate ? 'Alternate · ' + word.find : 'Dictionary';
+        const metadata = String(word.tlnote || '');
+        output.push({ mode: 'dictionary', literal: true, language, english, translation, metadata,
+          key: JSON.stringify(['dictionary', word._id ?? index, alternate]), filepath: label, filename: label,
+          pathText: foldText(metadata, true), englishText: foldText(english, true), translationText: foldText(translation, true),
+          pathExactText: foldText(metadata, true, true), englishExactText: foldText(english, true, true),
+          translationExactText: foldText(translation, true, true) });
+      };
+      append(word, 0);
+      if (Array.isArray(word.alts)) word.alts.forEach((alt, i) => append(alt, i + 1));
+    }
+    return output;
+  }
+
+  function rankedMatches(model, cache, words) {
+    const { lookupAppliedQuery: query, lookupScope: scope, lookupCaseSensitive: sensitive,
+      lookupTranslatedOnly: translated, lookupModeFilter: mode, lookupGroupFilter: group, hideDNT } = model;
+    const literal = foldText(query, true, sensitive), sd = foldText(query, false, sensitive);
+    const exact = [], text = [], metadata = [];
+    function include(entry) {
+      const needle = entry.literal ? literal : sd;
+      if (!needle || translated && !entry.translationText) return;
+      if (entry.mode !== 'dictionary' && (mode && mode !== 'all' && entry.mode !== mode || group && entry.groupId !== group)) return;
+      if (hideDNT && entry.group?.scan && !clientTextFieldVisible(entry.field, true)) return;
+      const english = scope === 'all' || scope === 'english' ? sensitive ? entry.englishExactText : entry.englishText : '';
+      const translation = scope === 'all' || scope === 'translation' ? sensitive ? entry.translationExactText : entry.translationText : '';
+      if (english === needle || translation === needle) exact.push(entry);
+      else if (english.includes(needle) || translation.includes(needle)) text.push(entry);
+      else if ((scope === 'all' || scope === 'path' || scope === 'metadata')
+        && (sensitive ? entry.pathExactText : entry.pathText).includes(needle)) metadata.push(entry);
+    }
+    for (const entry of words) include(entry);
+    for (const entry of cache.entries) include(entry);
+    return exact.concat(text, metadata);
+  }
+
+  // Keys here are only buckets. Compare raw strings (including whitespace,
+  // case, forms' text and literal escapes) before treating two hits as equal.
+  // Retain integer positions, never a workbook-sized set of concatenated text.
+  function pairHash(entry) {
+    let hash = 2166136261;
+    for (const text of [entry.english, entry.translation]) {
+      hash = Math.imul(hash ^ text.length, 16777619);
+      for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+    }
+    return hash;
+  }
+  function samePair(a, b) {
+    return a.mode !== 'statdescription' && b.mode !== 'statdescription'
+      && a.language === b.language && a.english === b.english && a.translation === b.translation;
+  }
+  function groupMatches(rows) {
+    const buckets = new Map(), first = new Uint32Array(rows.length), sizes = new Uint32Array(rows.length);
+    const next = new Uint32Array(rows.length), labels = new Uint8Array(rows.length);
+    let count = 0;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      // A StatDescription result is a file with potentially many blocks.
+      // Do not collapse its block boundaries into a single workbook field.
+      if (row.mode === 'statdescription') { sizes[i] = 1; continue; }
+      let hash = pairHash(row), other = buckets.get(hash);
+      while (other !== undefined && !samePair(row, rows[other])) other = buckets.get(++hash);
+      sizes[i] = 1;
+      labels[i] = row.mode === 'dictionary' ? 1 : 2;
+      if (other !== undefined) {
+        next[i] = other;
+        sizes[i] += sizes[other]; sizes[other] = 0;
+        labels[i] |= labels[other];
+      }
+      buckets.set(hash, i);
+    }
+    for (let i = 0; i < sizes.length; i++) if (sizes[i]) first[count++] = i;
+    return { first: first.subarray(0, count), sizes, next, labels };
+  }
+
+  function recentKey(model) {
+    const session = sessionFor(model);
+    return 'sdeditor.lookup.recent.v1:' + JSON.stringify([model.cloudUser?.id || '', sourceScope(session),
+      model.lookupGroupFilter || session.group?.id || session.scope?.groupId || '', model.lookupActiveLanguage]);
+  }
+  function recentQueries(key) {
+    try {
+      const values = JSON.parse(window.localStorage?.getItem(key) || '[]');
+      return Array.isArray(values) ? values.filter(value => typeof value === 'string' && value.trim() && value.length <= 256).slice(0, 8) : [];
+    } catch { return []; }
   }
 
   const mixin = {
@@ -280,20 +386,45 @@
         lookupPage: 1, lookupPageSize: PAGE_SIZE, lookupSelectedFilepath: '', lookupRevision: 0,
         lookupModeFilter: 'all', lookupGroupFilter: '', lookupCatalogSources: [], lookupCatalogGroups: [],
         lookupMissingReferences: [], lookupPreparing: false, lookupPreparationError: '', lookupCatalogKey: '',
-        lookupFiltersVisible: false, lookupCopyStatus: '',
+        lookupFiltersVisible: false, lookupCopyStatus: '', lookupRecentRevision: 0,
+        lookupRecordPage: 1, lookupScanning: false,
       };
     },
     computed: {
       lookupSessionKey() { return sessionKey(this); },
       lookupPanelActive() { return lookupActive(this); },
       lookupSelectedKey() { return this.lookupSelectedFilepath; },
-      lookupGroups() { return this.lookupCatalogGroups; },
+      lookupWorkbook() { return sessionFor(this).mode === 'clienttext'; },
+      lookupSessionAllowed() {
+        return !this.lookupWorkbook || !!window.EditorReferenceCatalog?.canBrowse(this, sessionFor(this), this.lookupActiveLanguage);
+      },
+      lookupRecent() {
+        if (!this.lookupWorkbook || !lookupActive(this) || !this.lookupSessionAllowed) return [];
+        void this.lookupRecentRevision;
+        return recentQueries(recentKey(this));
+      },
+      lookupGroups() {
+        if (!this.lookupWorkbook) return this.lookupCatalogGroups;
+        if (!this.lookupSessionAllowed) return [];
+        const session = sessionFor(this), api = window.EditorReferenceCatalog;
+        const active = session.group?.id || session.scope.groupId;
+        const groups = api?.groupsFor(this, session) || [];
+        return groups.filter(group => group.id !== active && api.allowsLanguage(this, group, this.lookupActiveLanguage))
+          .map(group => ({ id: group.id, label: api.label(group), mode: group.contentMode === 'clienttext' ? 'clienttext' : 'statdescription' }));
+      },
+      lookupGroupReady() {
+        if (!this.lookupWorkbook) return true;
+        if (!this.lookupSessionAllowed) return false;
+        if (!this.lookupGroupFilter) return this.lookupActiveLanguage === sessionFor(this).language && this.lookupModeFilter !== 'statdescription';
+        return this.lookupGroups.some(item => item.id === this.lookupGroupFilter && (this.lookupModeFilter === 'all' || this.lookupModeFilter === item.mode));
+      },
       lookupPreparationAvailable() { return this.lookupMissingReferences.length > 0 && !!this.managedOnlineAvailable; },
       lookupMissingReferenceCount() { return this.lookupMissingReferences.length; },
-      lookupActiveLanguage() { return this.lookupLanguage || sessionFor(this).language || this.lang || ''; },
+      lookupEditorLanguage() { return sessionFor(this).language || this.lang || ''; },
+      lookupActiveLanguage() { return this.lookupLanguage || this.lookupEditorLanguage; },
       lookupHasAppliedQuery() { return hasQuery(this, this.lookupAppliedQuery); },
       lookupLanguages() {
-        const data = dataFor(this), source = raw(data.descs), workspace = raw(data.localDescs), lang = this.lang;
+        const data = dataFor(this), source = raw(data.descs), workspace = raw(data.localDescs), lang = this.lookupEditorLanguage;
         let cache = languageCaches.get(this);
         const sameSource = cache && cache.source === source && cache.workspace === workspace && cache.lang === lang;
         if (cache && !sameSource) languageCaches.delete(this);
@@ -337,19 +468,25 @@
       },
       lookupResults() {
         // Wait for an applied nonempty query before indexing the corpus.
-        if (!lookupActive(this) || !this.lookupHasAppliedQuery) return [];
+        if (!lookupActive(this) || !this.lookupHasAppliedQuery || !this.lookupSessionAllowed) return [];
         const revision = this.lookupRevision;
         const lang = this.lookupActiveLanguage;
         const catalog = this.lookupCatalogSources, key = sessionKey(this), hideDNT = !!this.hideDNT;
+        const workbook = this.lookupWorkbook, selectedGroup = workbook && this.lookupGroupFilter, ready = this.lookupGroupReady;
         let cache = caches.get(this);
-        const current = cache && cache.lang === lang && cache.revision === revision && cache.key === key && cache.hideDNT === hideDNT;
+        const current = cache && cache.lang === lang && cache.revision === revision && cache.key === key && cache.hideDNT === hideDNT
+          && cache.selectedGroup === selectedGroup && cache.ready === ready;
         if (!current || cache.catalog !== catalog) {
           // Read raw committed data only when building a requested snapshot.
           // Subscribing to ctSaved/localDescs here would rerun the search on Save.
           const data = dataFor(this), source = raw(data.descs), workspace = raw(data.localDescs);
-          const active = window.EditorReferenceCatalog?.activeSource(data, sessionFor(this), lang);
-          // Keep cached sibling groups while refreshing the active source.
-          const sources = catalog?.length && this.lookupCatalogKey === key
+          const active = ready && !selectedGroup && window.EditorReferenceCatalog?.activeSource(data, sessionFor(this), lang);
+          // A missing or still-loading sibling must not fall back to the open
+          // workbook. The SD editor keeps its mixed catalog and active overlay.
+          const loaded = catalog?.length && this.lookupCatalogKey === key;
+          const sources = workbook ? !ready ? [] : selectedGroup
+            ? loaded ? catalog.filter(item => item.groupId === selectedGroup && item.language === lang) : []
+            : active ? [active] : [] : loaded
             ? catalog.map(item => active && item.groupId === active.groupId && item.mode === active.mode ? active : item)
             : active ? [active] : null;
           if (current && sameWorkbookSources(cache.sources, sources)) {
@@ -358,7 +495,7 @@
             // Release the old index before allocating a replacement, even on
             // catalog-only changes that didn't increment lookupRevision.
             caches.delete(this);
-            cache = { source, workspace, lang, revision, catalog, sources, key, hideDNT };
+            cache = { source, workspace, lang, revision, catalog, sources, key, hideDNT, selectedGroup, ready };
             cache.entries = sources ? buildCatalogIndex(sources, lang, {hideDNT})
               : sessionFor(this).mode === 'clienttext' ? [] : buildIndex(source, lang, workspace);
             caches.set(this, cache);
@@ -366,6 +503,24 @@
         }
         const searchKey = JSON.stringify([this.lookupAppliedQuery, this.lookupScope, this.lookupTranslatedOnly,
           this.lookupCaseSensitive, this.lookupModeFilter, this.lookupGroupFilter]);
+        if (workbook) {
+          const session = sessionFor(this);
+          const words = (!this.gameVersion || this.gameVersion === session.scope.game) && (!this.lang || this.lang === session.language)
+            ? this.getActiveDictionaryEntries?.() : null;
+          const dictionaryRevision = this.editorDictionaryRevision;
+          if (cache.words !== words || cache.dictionaryRevision !== dictionaryRevision || !cache.dictionary) {
+            cache.words = words; cache.dictionaryRevision = dictionaryRevision;
+            cache.dictionary = dictionaryIndex(words || [], session.language);
+            cache.searchKey = null;
+          }
+          if (cache.searchKey !== searchKey) {
+            cache.searchKey = searchKey;
+            cache.pairs = null;
+            cache.results = rankedMatches(this, cache, cache.dictionary);
+            cache.pairs = groupMatches(cache.results);
+          }
+          return cache.results;
+        }
         if (cache.searchKey !== searchKey) {
           cache.searchKey = searchKey;
           cache.results = searchIndex(cache.entries, this.lookupAppliedQuery, this.lookupScope, this.lookupTranslatedOnly, true, this.lookupCaseSensitive)
@@ -374,7 +529,10 @@
         }
         return cache.results;
       },
-      lookupResultCount() { return this.lookupResults.length; },
+      lookupResultCount() {
+        const results = this.lookupResults;
+        return this.lookupWorkbook && results.length ? caches.get(this).pairs.first.length : results.length;
+      },
       lookupPageCount() { return Math.max(1, Math.ceil(this.lookupResultCount / this.lookupPageSize)); },
       lookupCurrentPage() { return Math.max(1, Math.min(this.lookupPage, this.lookupPageCount)); },
       lookupRangeLabel() {
@@ -386,25 +544,52 @@
       lookupVisibleResults() {
         const start = (this.lookupCurrentPage - 1) * this.lookupPageSize;
         const queryFor = scope => this.lookupScope === 'all' || this.lookupScope === scope ? this.lookupAppliedQuery : '';
-        return this.lookupResults.slice(start, start + this.lookupPageSize).map(entry => {
+        const results = this.lookupResults;
+        const pairs = this.lookupWorkbook && results.length && caches.get(this).pairs;
+        const selected = pairs && findEntry(results, this.lookupSelectedFilepath);
+        const page = pairs ? Array.from(pairs.first.subarray(start, start + this.lookupPageSize), pos => results[pos])
+          : results.slice(start, start + this.lookupPageSize);
+        return page.map((entry, index) => {
+          const pos = pairs && pairs.first[start + index], count = pairs ? pairs.sizes[pos] : 1;
           const englishParts = excerptParts(entry.english, queryFor('english'), 150, null, entry.literal, this.lookupCaseSensitive);
           const translationParts = excerptParts(entry.translation, queryFor('translation'), 150, null, entry.literal, this.lookupCaseSensitive);
           const statsText = compactText(entry.metadata || asLines(entry.desc?.stats).join(' '), entry.literal);
-          const pathText = entry.filepath + ' ' + statsText;
+          const filepath = entry.mode === 'dictionary' && pairs.labels[pos] === 3 ? 'Dictionary + ClientText' : entry.filepath;
+          const pathText = filepath + ' ' + statsText;
           const pathRanges = queryRanges(pathText, queryFor('path') || queryFor('metadata'), entry.literal, this.lookupCaseSensitive);
-          const statsOffset = entry.filepath.length + 1;
+          const statsOffset = filepath.length + 1;
           const statRanges = pathRanges.filter(range => range.end > statsOffset)
             .map(range => ({ start: Math.max(0, range.start - statsOffset), end: range.end - statsOffset }));
           const statsParts = excerptParts(statsText, '', 150, statRanges, entry.literal, this.lookupCaseSensitive);
           return {
             key: entry.key || entry.filepath, mode: entry.mode || 'statdescription', groupId: entry.groupId || '', groupLabel: entry.groupLabel || '',
             filepath: entry.filepath, filename: entry.filename, isDNT: !!entry.desc?.isDNT,
-            filepathParts: textParts(pathText, pathRanges, 0, entry.filepath.length),
+            count, active: selected && count > 1 ? samePair(entry, selected) : this.lookupSelectedFilepath === (entry.key || entry.filepath),
+            language: entry.language,
+            filepathParts: textParts(pathText, pathRanges, 0, filepath.length),
             englishPreview: englishParts.map(part => part.text).join(''), englishParts,
             translationPreview: translationParts.map(part => part.text).join(''), translationParts,
             statsParts: statsParts.some(part => part.matched) ? statsParts : [],
           };
         });
+      },
+      lookupSelectedPair() {
+        if (!this.lookupWorkbook || !this.lookupSelectedFilepath) return null;
+        const results = this.lookupResults, selected = findEntry(results, this.lookupSelectedFilepath);
+        if (!selected || selected.mode === 'statdescription') return null;
+        const { first, sizes, next } = caches.get(this).pairs;
+        const pos = first.find(index => samePair(results[index], selected));
+        if (pos === undefined || sizes[pos] < 2) return null;
+        const count = sizes[pos], pages = Math.ceil(count / PAGE_SIZE);
+        const page = Math.min(pages, this.lookupRecordPage), start = (page - 1) * PAGE_SIZE, items = [];
+        let i = pos;
+        for (let n = 0; n < Math.min(count, start + PAGE_SIZE); n++, i = next[i]) {
+          if (n >= start) {
+            const entry = results[i];
+            items.push({ key: entry.key, label: entry.mode === 'dictionary' ? 'Dictionary · ' + entry.english : entry.filepath });
+          }
+        }
+        return { count, page, pages, items };
       },
       lookupSelectedReference() {
         if (!lookupActive(this) || !this.lookupSelectedFilepath) return null;
@@ -412,6 +597,8 @@
         // translations update both matching results and the selected reference.
         const entry = findEntry(this.lookupResults, this.lookupSelectedFilepath);
         if (!entry) return null;
+        if (entry.mode === 'dictionary') return { mode: entry.mode, filepath: entry.filepath, lang: entry.language, stats: [],
+          developerNotes: entry.metadata, blocks: [{ index: 0, english: entry.english, translation: entry.translation, label: 'Dictionary' }] };
         if (entry.mode === 'clienttext') {
           if (!clientTextFieldVisible(entry.field, this.hideDNT)) return null;
           const cache = caches.get(this);
@@ -433,15 +620,39 @@
         if (lookupActive(this) && this.lookupSelectedFilepath
           && !findEntry(this.lookupResults, this.lookupSelectedFilepath)) this.lookupSelectedFilepath = '';
       }},
-      lookupLanguage() { this.lookupCopyStatus = ''; this.lookupCancelPreparation(); this.lookupApplySearch(); this.lookupLoadCatalog(); },
+      lookupLanguage() {
+        this.lookupCopyStatus = '';
+        if (this.lookupWorkbook) {
+          if (this.lookupGroupFilter && !this.lookupGroupReady) this.lookupGroupFilter = '';
+          else this.lookupSwitchGroup();
+        } else { this.lookupCancelPreparation(); this.lookupApplySearch(); this.lookupLoadCatalog(); }
+      },
       lookupSelectedFilepath() { this.lookupCopyStatus = ''; },
-      lookupModeFilter() { this.lookupApplySearch(); },
-      lookupGroupFilter() { this.lookupApplySearch(); },
-      lookupSessionKey() { this.lookupCloseFilters(false); this.lookupCopyStatus = ''; this.lookupResetCatalog(); if (lookupActive(this)) this.lookupLoadCatalog(); },
-      lookupPanelActive(active) { if (active) { this.lookupRefreshIndex(); this.lookupLoadCatalog(); } else this.lookupCloseFilters(false); },
+      lookupModeFilter() {
+        if (this.lookupWorkbook && !this.lookupGroupReady && this.lookupGroupFilter) this.lookupGroupFilter = '';
+        else this.lookupApplySearch(false);
+      },
+      lookupGroupFilter() { if (this.lookupWorkbook) return this.lookupSwitchGroup(); this.lookupApplySearch(); },
+      lookupGroupReady(ready) {
+        if (!ready && this.lookupWorkbook && this.lookupGroupFilter) this.lookupGroupFilter = '';
+      },
+      lookupSessionKey(_key, old) {
+        this.lookupCloseFilters(false); this.lookupCopyStatus = '';
+        if (this.lookupWorkbook || old && JSON.parse(old)[1] === 'clienttext') {
+          this.lookupQuery = this.lookupAppliedQuery = '';
+          this.lookupModeFilter = 'all'; this.lookupLanguage = '';
+        }
+        this.lookupResetCatalog(); if (lookupActive(this)) this.lookupLoadCatalog();
+      },
+      lookupPanelActive(active) {
+        if (active) {
+          this.lookupRefreshIndex();
+          if (!this.lookupWorkbook || !this._lookupCatalogRun) this.lookupLoadCatalog();
+        } else this.lookupCloseFilters(false);
+      },
       ctRevision() { this.invalidateEditorLookupIndex(); },
-      lookupScope() { this.lookupApplySearch(); },
-      lookupTranslatedOnly() { this.lookupApplySearch(); },
+      lookupScope() { this.lookupApplySearch(false); },
+      lookupTranslatedOnly() { this.lookupApplySearch(false); },
       lookupPageCount(count) {
         if (lookupActive(this)) this.lookupPage = Math.max(1, Math.min(this.lookupPage, count));
       },
@@ -453,7 +664,7 @@
           && !findEntry(results, this.lookupSelectedFilepath)) this.lookupSelectedFilepath = '';
       },
     },
-    beforeUnmount() { clearTimeout(this._editorLookupSearchTimer); this.lookupCancelPreparation(); this._editorReferenceCatalog?.dispose(); caches.delete(this); languageCaches.delete(this); dirtyIndexes.delete(this); },
+    beforeUnmount() { clearTimeout(this._editorLookupSearchTimer); this.lookupCancelPreparation(); this._lookupCatalogRun = null; this._editorReferenceCatalog?.dispose(); caches.delete(this); languageCaches.delete(this); dirtyIndexes.delete(this); },
     methods: {
       lookupRetainFocus(event, name = 'lookupFiltersButton') {
         if (lookupActive(this) && event?.currentTarget?.matches?.(':focus')) componentRef(this, name)?.focus({ preventScroll: true });
@@ -486,26 +697,59 @@
         languageCaches.delete(this);
         this.lookupRevision++;
       },
-      lookupResetCatalog() {
+      lookupResetCatalog(keepGroup = false) {
         clearTimeout(this._editorLookupSearchTimer); this._editorLookupSearchTimer = null;
         this.lookupCancelPreparation(); this._lookupCatalogRun = null; this._editorReferenceCatalog?.dispose();
         this.lookupCatalogSources = []; this.lookupCatalogGroups = []; this.lookupMissingReferences = [];
-        this.lookupCatalogKey = ''; this.lookupSelectedFilepath = ''; this.lookupGroupFilter = ''; this.lookupPreparationError = '';
+        this.lookupCatalogKey = ''; this.lookupSelectedFilepath = ''; this.lookupPreparationError = '';
+        this.lookupRecordPage = 1; this.lookupScanning = false;
+        if (!keepGroup) this.lookupGroupFilter = '';
         this.invalidateEditorLookupIndex(true); languageCaches.delete(this);
+      },
+      lookupSwitchGroup() {
+        this.ctCloseVersionCompare?.(false);
+        this.lookupResetCatalog(true);
+        this.lookupApplySearch(false);
+        return this.lookupLoadCatalog();
+      },
+      async lookupScanGroup(source, current) {
+        if (this.lookupCatalogSources[0]?.entries && this.lookupCatalogSources[0].revision === source.revision
+          && sourceScope(this.lookupCatalogSources[0]) === sourceScope(source)) return this.lookupCatalogSources[0].entries;
+        if (!this.lookupHasAppliedQuery) return null;
+        if (!this._ctStore?.scanReference) throw new Error('Workbook search needs an updated editor. Reload and try again.');
+        if (this.lookupCatalogSources[0]?.entries) {
+          this.lookupCatalogSources = [];
+          caches.delete(this);
+        }
+        this.lookupScanning = true;
+        const output = [], sheets = new Set();
+        await this._ctStore.scanReference(source.scope, (units, saved) => {
+          if (!current()) throw Object.assign(new Error('Reference group changed.'), { stale: true });
+          window.ClientTextCodec.assertGame({ units }, source.scope.game);
+          for (const unit of units) sheets.add(unit.sheet);
+          buildCatalogIndex([{ ...source, units, saved }], source.language, { output });
+        }, { guard: current });
+        window.ClientTextCodec.assertGame({ sheets: Array.from(sheets, name => ({ name })) }, source.scope.game);
+        return output;
       },
       async lookupLoadCatalog(options = {}) {
         if (!window.EditorReferenceCatalog || !lookupActive(this)) return false;
         const session = sessionFor(this), key = sessionKey(this), language = this.lookupActiveLanguage;
+        const workbook = this.lookupWorkbook, group = this.lookupGroupFilter;
+        if (workbook && !this.lookupGroupReady) return false;
         const run = this._lookupCatalogRun = {}, signal = options.signal;
-        const current = () => this._lookupCatalogRun === run && sessionKey(this) === key && this.lookupActiveLanguage === language && !signal?.aborted;
+        const current = () => this._lookupCatalogRun === run && sessionKey(this) === key && this.lookupActiveLanguage === language
+          && (!workbook || group === this.lookupGroupFilter && this.lookupGroupReady) && !signal?.aborted;
         this._editorReferenceCatalog ||= window.EditorReferenceCatalog.create(this);
         try {
-          const result = await this._editorReferenceCatalog.load(session, language, { ...options, current });
+          const result = await this._editorReferenceCatalog.load(session, language, { ...options, current, singleGroup: workbook ? group : undefined });
           if (!current()) return false;
-          const mark = value => typeof Vue !== 'undefined' && Vue.markRaw ? Vue.markRaw(value) : value;
+          const source = result.sources[0];
+          if (workbook && source?.scan) source.entries = await this.lookupScanGroup(source, current);
+          if (!current()) return false;
           this.lookupCatalogSources = mark(result.sources); this.lookupCatalogGroups = result.groups;
           this.lookupMissingReferences = result.missing; this.lookupCatalogKey = key;
-          if (options.prepare || result.errors.length) this.lookupPreparationError = result.errors.join('\n');
+          if (options.prepare || result.errors.length || workbook && result.sources.length) this.lookupPreparationError = result.errors.join('\n');
           // Consume pending edits. lookupResults checks the loaded sources
           // against any snapshot built while the catalog was loading.
           this.lookupRefreshIndex();
@@ -513,6 +757,8 @@
         } catch (error) {
           if (current() && !error.stale && error.name !== 'AbortError') this.lookupPreparationError = error.message;
           return false;
+        } finally {
+          if (this._lookupCatalogRun === run) { this.lookupScanning = false; this._lookupCatalogRun = null; }
         }
       },
       async lookupPrepareReferences(event) {
@@ -552,19 +798,54 @@
         this.lookupCaseSensitive = !this.lookupCaseSensitive;
         this.lookupApplySearch();
       },
-      lookupApplySearch() {
+      lookupApplySearch(remember = true) {
         clearTimeout(this._editorLookupSearchTimer);
         this._editorLookupSearchTimer = null;
         this.lookupRefreshIndex();
         this.lookupAppliedQuery = this.lookupQuery;
-        this.lookupPage = 1;
+        this.lookupPage = 1; this.lookupRecordPage = 1;
+        if (this.lookupWorkbook && lookupActive(this) && this.lookupSessionAllowed && this.lookupHasAppliedQuery) {
+          if (remember && this.lookupQuery.length <= 256) {
+            const key = recentKey(this);
+            const queries = [this.lookupQuery, ...recentQueries(key).filter(value => value !== this.lookupQuery)].slice(0, 8);
+            try { window.localStorage?.setItem(key, JSON.stringify(queries)); this.lookupRecentRevision++; }
+            catch { /* Private browsing or unavailable storage must not block search. */ }
+          }
+          const source = this.lookupCatalogSources[0];
+          if (source?.scan && !source.entries && !this._lookupCatalogRun) this.lookupLoadCatalog();
+        }
         if (lookupActive(this) && this.lookupSelectedFilepath
           && !findEntry(this.lookupResults, this.lookupSelectedFilepath)) this.lookupSelectedFilepath = '';
         const key = sessionKey(this);
         this.$nextTick(() => { const list = componentRef(this, 'lookupResultsList'); if (sessionKey(this) === key && list) list.scrollTop = 0; });
       },
-      lookupSelect(filepath) {
+      lookupRecallQuery(event) {
+        const query = event.target.value;
+        event.target.value = '';
+        if (!this.lookupRecent.includes(query)) return;
+        this.lookupQuery = query;
+        this.lookupApplySearch();
+        this.lookupFocusSearch();
+      },
+      async lookupCompareVersion(event) {
+        const entry = findEntry(this.lookupResults, this.lookupSelectedFilepath);
+        if (!this.lookupWorkbook || entry?.mode !== 'clienttext' || !this.ctOpenVersionCompare) return;
+        const scope = entry.group.sourceScope, key = sessionKey(this), trigger = event.currentTarget;
+        const current = () => lookupActive(this) && sessionKey(this) === key
+          && entry === findEntry(this.lookupResults, this.lookupSelectedFilepath);
+        try {
+          const unit = entry.group.scan ? await this._ctStore.getUnit(scope, entry.unit.id, { guard: current }) : entry.unit;
+          if (!current()) return;
+          const fields = unit?.fields.filter(field => field.id === entry.field.id);
+          if (unit?.id !== entry.unit.id || fields?.length !== 1 || fields[0].source !== entry.field.source
+            || fields[0].form !== entry.field.form) throw new Error('The selected record or field is unavailable.');
+          return this.ctOpenVersionCompare({ unit, field: fields[0], value: entry.translation, scope, language: entry.language },
+            entry.group.scan ? { currentTarget: trigger } : event);
+        } catch (error) { if (current()) this.lookupCopyStatus = error.message; }
+      },
+      lookupSelect(filepath, fromPair = false) {
         if (filepath === this.lookupSelectedFilepath || !findEntry(this.lookupResults, filepath)) return;
+        if (!fromPair) this.lookupRecordPage = 1;
         this.lookupSelectedFilepath = filepath;
         const key = sessionKey(this);
         this.$nextTick(() => {

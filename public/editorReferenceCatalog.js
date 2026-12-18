@@ -31,7 +31,8 @@
     return JSON.stringify([scopeKey(session.scope), session.mode, session.language,
       session.version?.id || '', session.group?.id || '', host.cloudUser?.id || '',
       host.cloudUser?.assignmentVersion, host.cloudUser?.role, host.cloudUser?.language,
-      !!host.cloudCanAccessAllLanguages, session.generation ?? session.scope?.generation ?? 0]);
+      !!host.cloudCanAccessAllLanguages, session.generation ?? session.scope?.generation ?? 0,
+      host.cloudSignedIn, host.cloudProfileId, host.gameVersion, host.branchId, host.managedCatalogAccess]);
   }
   function groupsFor(host, session) {
     const versionId = session.version?.id || session.scope?.versionId;
@@ -62,6 +63,24 @@
     return mode(group) === 'clienttext' ? group.language === language
       : !group.teams?.length || group.teams.some(team => team.language === language);
   }
+  function canBrowse(host, session, language) {
+    const scope = session.scope || {};
+    if (session.mode !== 'clienttext') return true;
+    if (String(scope.groupId).startsWith('local:test:')) {
+      const profile = host.cloudProfileId || host.cloudUser?.id || 'guest';
+      return profile === scope.accountId && host.gameVersion === scope.game
+        && (host.branchId || 'default') === (scope.branchId || 'default') && language === scope.language;
+    }
+    return !!root.ClientTextReferences?.teamAccess(host, { ...scope, language });
+  }
+  function sameSaved(left, right, language) {
+    const a = left?.descs || [], b = right?.descs || [];
+    return a.length === b.length && a.every((desc, index) => {
+      const other = b[index], x = desc?.translations?.[language], y = other?.translations?.[language];
+      return desc?.filepath === other?.filepath && (x === y || Array.isArray(x) && Array.isArray(y)
+        && x.length === y.length && x.every((line, i) => line === y[i]));
+    });
+  }
   function activeSource(host, session, language) {
     const group = session.group || {}, scope = { ...session.scope, language };
     if (session.mode === 'clienttext') {
@@ -75,11 +94,14 @@
   }
   function create(host) {
     let retainedContext = '', prepared = new Map(), generation = 0;
+    const verified = new WeakMap();
     function validate(source) {
       if (source.mode !== 'clienttext') return;
       const codec = Codec || root.ClientTextCodec;
       if (!codec?.assertGame) throw new Error('ClientText workbook validation is unavailable. Reload the editor.');
+      if (verified.has(source.units) && verified.get(source.units) === source.scope.game) return;
       codec.assertGame({ units: source.units }, source.scope.game);
+      verified.set(source.units, source.scope.game);
     }
     async function load(session, language, options = {}) {
       const key = contextKey(host, session), client = host._cloud;
@@ -93,20 +115,45 @@
       if (session.version && (session.version.game && session.version.game !== session.scope?.game
         || (session.version.branchId || 'default') !== (session.scope?.branchId || 'default')))
         throw new Error('Reference groups belong to another game or branch.');
+      // The SD editor and its other consumers retain their mixed catalog.
+      // ClientText Lookup selects a single group *before* any storage reads.
+      const single = session.mode === 'clienttext' && options.singleGroup !== undefined;
+      if (single && !canBrowse(host, session, language)) throw new Error('This workbook is unavailable to the selected account or language.');
       const groups = groupsFor(host, session), sources = [], missing = [], errors = [];
-      const active = activeSource(host, session, language);
+      const activeId = session.group?.id || session.scope?.groupId || '';
+      const selected = options.singleGroup || activeId;
+      const active = single && selected !== activeId ? null : activeSource(host, session, language);
+      if (single && selected !== activeId && !groups.some(group => group.id === selected && allowsLanguage(host, group, language)))
+        throw new Error('This reference group is unavailable for the selected release and language.');
       if (active && (!host.cloudSignedIn || host.cloudCanAccessAllLanguages || language === host.cloudUser?.language || !groups.length)) {
         try { validate(active); sources.push(active); }
         catch (error) { missing.push({ id: active.groupId, label: active.groupLabel, mode: active.mode }); errors.push(active.groupLabel + ': ' + error.message); }
       }
       for (const candidate of groups) {
+        if (single && (candidate.id !== selected || candidate.id === activeId)) continue;
         if (!allowsLanguage(host, candidate, language)) continue;
         if (active && candidate.id === active.groupId) continue;
         let group = candidate, scope = groupScope(session, group, language), cached;
         try {
           if (mode(group) === 'clienttext') {
-            const metadata = await host._ctStore?.getMetadata(scope, { guard: current }); check();
-            if (metadata?.state === 'ready') {
+            let metadata = await host._ctStore?.getMetadata(scope, { guard: current }); check();
+            if (single && metadata?.state !== 'ready' && options.prepare) {
+              if (!host.managedOnlineAvailable || !host.ctPrepareLookupGroup)
+                throw new Error('Connect to prepare this ClientText reference.');
+              await host.ctPrepareLookupGroup({ version: copy(session.version), group: copy(group), scope, signal: options.signal, current });
+              check();
+              metadata = await host._ctStore.getMetadata(scope, { guard: current }); check();
+              if (metadata?.state !== 'ready') throw new Error('This workbook is not ready. Prepare it again.');
+            }
+            if (single && metadata?.state === 'ready') {
+              if (['accountId','game','branchId','versionId','groupId','language'].some(name => metadata[name] !== scope[name])
+                || !root.ClientTextReferences.matchesOriginal(metadata, group))
+                throw new Error('The cached original does not match this workbook. Reopen the group to check its original.');
+              // Lookup streams a compact index only after the first query.
+              // Never touch getUnits/getSaved or the whole-workbook LRU here.
+              cached = { mode: 'clienttext', scope, groupId: group.id, groupLabel: label(group), language,
+                scan: true, revision: JSON.stringify([metadata.signature, metadata.sequence || 0, metadata.lookupRevision || 0]) };
+            } else if (metadata?.state === 'ready') {
               const retained = prepared.get(preparedKey(scope));
               const original = metadata.signature && retained?.mode === 'clienttext'
                 && retained.originalSignature === metadata.signature ? retained.units : null;
@@ -115,7 +162,14 @@
                 ...(metadata.signature ? { originalSignature: metadata.signature } : {}),
                 ...(original ? { contextReferences: retained.contextReferences } : {}) };
             }
-          } else if (scope.sourceHash) {
+          } else if (single && prepared.has(preparedKey(scope))) {
+            const retained = prepared.get(preparedKey(scope));
+            if (!scope.sourceHash || scope.sourceHash === retained.scope.sourceHash) {
+              const workspace = await root.OfflineStore?.getVersionWorkspace(retained.scope, language); check();
+              cached = sameSaved(retained.workspace, workspace, language) ? retained : { ...retained, workspace };
+            } else prepared.delete(preparedKey(scope));
+          }
+          if (mode(group) === 'statdescription' && !cached && scope.sourceHash) {
             const descs = await root.OfflineStore?.getVersionSource(scope); check();
             if (descs?.length) {
               const workspace = await root.OfflineStore?.getVersionWorkspace(scope, language); check();
@@ -131,7 +185,7 @@
               cached = { ...retained, workspace };
             }
           }
-          if (!cached && options.prepare) {
+          if (!cached && options.prepare && !(single && mode(group) === 'clienttext')) {
             if (!host.managedOnlineAvailable || !client?.request) throw new Error('Connect to prepare the missing reference originals.');
             const response = await client.request('/v1/content-groups/' + encodeURIComponent(group.id), { signal: options.signal }); check();
             const full = response.group || response.contentGroup;
@@ -166,7 +220,11 @@
               prepared.set(preparedKey(scope), cached);
             }
           }
-          if (cached) { validate(cached); sources.push(cached); }
+          if (cached) {
+            if (!cached.scan) validate(cached);
+            if (single && cached.mode === 'statdescription') prepared.set(preparedKey(cached.scope), cached);
+            sources.push(cached);
+          }
           else missing.push({ id: group.id, label: label(group), mode: mode(group) });
         } catch (error) {
           check();
@@ -182,7 +240,7 @@
       // overlay refreshes only consume this prepared, immutable-unit index.
       const adapter = root.ContentAdapters?.clienttext;
       for (const source of sources) {
-        if (source.mode !== 'clienttext' || !adapter?.contextReferenceIndex) continue;
+        if (source.mode !== 'clienttext' || source.scan || !adapter?.contextReferenceIndex) continue;
         source.contextReferences ??= adapter.cachedContextReferenceIndex?.(source.units);
         if (!source.contextReferences) {
           source.contextReferences = await adapter.contextReferenceIndex(source.units, { guard: current });
@@ -195,5 +253,5 @@
     }
     return { load, dispose() { generation++; prepared.clear(); retainedContext = ''; } };
   }
-  return { create, sessionFor, contextKey, scopeKey, groupsFor, groupScope, activeSource };
+  return { create, sessionFor, contextKey, scopeKey, groupsFor, groupScope, activeSource, allowsLanguage, canBrowse, label };
 });

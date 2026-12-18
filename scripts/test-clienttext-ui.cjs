@@ -4958,6 +4958,30 @@ test('older source discovery walks authorized release ancestry past versions wit
     assert.equal(await app.ctLoadOlderComparisonVersion(),true,'new selections receive a fresh, usable cancellation controller');
 });
 
+test('automatic source comparisons wait for explicit Prepare before loading an uncached workbook',async()=>{
+    const {app,original}=enableHistory(harness());
+    const version={id:'older',game:scope.game,branchId:scope.branchId,parentVersionId:null};
+    const group={id:'uncached',versionId:version.id,contentMode:'clienttext',language:scope.language};
+    app.ctWorkspace={scope:clone(scope),metadata:{version:{id:scope.versionId,parentVersionId:version.id}}};
+    app.managedOnlineAvailable=true;
+    let prepared=0;
+    app._ctStore={async listWorkspaces(){return[];},async getMetadata(row){return row.groupId===group.id && !prepared?null:{state:'ready'};},
+        async getUnit(){assert.equal(prepared,1);return clone(original);},async listHistory(){return[];}};
+    app._cloud={async request(path){
+        if(path.includes('/units/'))return{history:[]};
+        assert.ok(path.includes('/versions/older/content-groups'));
+        return {version,contentGroups:[group]};
+    }};
+    app.ctRequireTrustedProtocol=async()=>{};
+    app.ctPrepareLookupGroup=async args=>{assert.equal(args.scope.groupId,group.id);assert.ok(args.current());prepared++;};
+    assert.equal(await app.ctPrepareComparisons(app.ctContext(),original.id,true),false);
+    assert.equal(prepared,0);
+    const toolbar=app.ctFieldToolbar(original.fields[0],'source');
+    assert.equal(toolbar.needsPrepare,true);
+    assert.equal(await toolbar.olderVersions(),true);
+    assert.equal(prepared,1);
+    assert.equal(toolbar.needsPrepare,false);
+});
 test('late original discovery cannot publish comparisons into another selection or account',async()=>{
     for(const changed of ['unit','account']){
         const {app}=enableHistory(harness()),held=deferred(),started=deferred();app.ctWorkspace.metadata={version:{parentVersionId:'old'}};

@@ -63,6 +63,7 @@
   <link rel="stylesheet" href="entry-alignment.css">
   <link rel="stylesheet" href="managed-versions.css">
   <link rel="stylesheet" href="client-text.css">
+  <link rel="stylesheet" href="client-text-versions.css">
   <title>SDEditor</title>
 </head>
 <body>
@@ -1738,6 +1739,62 @@
         </div>
       </template>
     </dialog>
+    <dialog v-if="ctVersionView" ref="ctVersionDialog" class="ctVersionDialog" aria-labelledby="ctVersionTitle"
+        data-inline-focus-surface @cancel.prevent="ctCloseVersionCompare()" @keydown.stop
+        @keydown.ctrl.s.prevent @keydown.meta.s.prevent @click.stop>
+      <header>
+        <div><h2 id="ctVersionTitle">Compare versions</h2>
+          <p>{{ ctVersionView.sheet }} · {{ ctVersionView.recordId }} · {{ ctVersionView.fieldLabel }}</p>
+        </div>
+        <button type="button" @click="ctCloseVersionCompare()" aria-label="Close comparison" class="ctVersionClose">×</button>
+      </header>
+      <div class="ctVersionControls">
+        <label for="ctVersionSelect">Reference version</label>
+        <div class="ctVersionInputs">
+          <select ref="ctVersionSelect" id="ctVersionSelect" :value="ctVersionView.selected" @change="ctSelectReferenceVersion($event.target.value)">
+            <option value="">{{ ctVersionView.phase === 'list' ? 'Loading versions…' : 'Choose a local or team workbook' }}</option>
+            <option v-for="item in ctVersionView.choices" :value="item.key" :key="item.key">{{ item.label }}</option>
+          </select>
+          <div role="group" aria-label="Reference wording" class="ctVersionSwitch">
+            <button type="button" :aria-pressed="!ctVersionView.original" @click="ctVersionView.original=false">Latest saved</button>
+            <button type="button" :aria-pressed="ctVersionView.original" @click="ctVersionView.original=true">Original</button>
+          </div>
+        </div>
+        <div class="ctVersionFeedback" aria-live="polite">
+          <template v-if="ctVersionView.phase==='prepare'">
+            <span>{{ ctVersionView.progress || 'Preparing workbook…' }}</span>
+            <button type="button" @click="ctCancelVersionPrepare()">Cancel</button>
+          </template>
+          <span v-else-if="ctVersionView.phase==='read'">Reading the selected field…</span>
+          <template v-else-if="!ctVersionView.phase">
+            <span v-if="ctVersionView.error" class="ctVersionError">{{ ctVersionView.error }}</span>
+            <span v-else-if="!ctVersionView.choices.length">No other compatible workbooks are available for this game and language.</span>
+            <span v-if="ctVersionView.result?.message && !(ctVersionView.original && ctVersionView.result.status==='ready')">{{ ctVersionView.result.message }}</span>
+            <button v-if="ctVersionView.result?.status==='unprepared'" type="button" class="btnPrimary" @click="ctSelectReferenceVersion(ctVersionView.selected,true)">Prepare</button>
+            <button v-else-if="ctVersionView.selected && (ctVersionView.error || ctVersionView.result?.translation === null && ctVersionView.result?.status==='ready' && !ctVersionView.original)" type="button" @click="ctSelectReferenceVersion(ctVersionView.selected)">Retry</button>
+            <template v-if="ctVersionView.result?.status==='ready'">
+              <span>{{ ctVersionView.original ? 'Original workbook' : ctVersionView.result.savedLabel }} → {{ ctVersionView.currentLabel }}</span>
+              <span v-if="!ctVersionView.original && ctVersionView.result.decision">{{ ctVersionView.result.decision }}</span>
+            </template>
+          </template>
+        </div>
+      </div>
+      <div class="ctVersionBody" tabindex="0" aria-label="Compared text">
+        <section v-for="(row,i) in ctVersionRows" :key="i">
+          <h3>{{ row.name }} <small>{{ row.unchanged ? 'Unchanged' : row.previous==null ? ctVersionView.currentLabel : row.parts ? 'Changes' : 'Long text · highlights omitted' }}</small></h3>
+          <pre v-if="row.parts?.length"><span v-for="(part,j) in row.parts" :key="j" :class="{addition:part.added,removal:part.removed}">{{ part.value }}</span></pre>
+          <template v-else>
+            <template v-if="row.previous!=null && !row.unchanged"><small>Reference</small><pre>{{ row.previous || '(Blank)' }}</pre><small>{{ ctVersionView.currentLabel }}</small></template>
+            <pre>{{ row.value || '(Blank)' }}</pre>
+          </template>
+          <small v-if="row.parts?.length && (row.previous==='' || row.value==='')">{{ row.previous==='' ? 'Reference is blank' : 'Current text is blank' }}</small>
+        </section>
+      </div>
+      <footer>
+        <label><input type="checkbox" v-model="ctVersionView.characters"> Compare characters</label>
+        <label><input type="checkbox" v-model="ctVersionView.whitespace"> Show whitespace</label>
+      </footer>
+    </dialog>
     <app-dialog></app-dialog>
     <app-tooltip :state="tooltip"></app-tooltip>
     <keyword-popup-overlay :host="$root"></keyword-popup-overlay>
@@ -1819,6 +1876,8 @@
   <script src="releaseBrowser.js"></script>
   <script src="clientTextFormatting.js"></script>
   <script src="clientTextComparisons.js"></script>
+  <script src="clientTextReferences.js"></script>
+  <script src="clientTextVersionCompare.js"></script>
   <script src="privateAssets.js"></script>
   <script src="privateMediaUi.js"></script>
   <script src="previewFonts.js"></script>

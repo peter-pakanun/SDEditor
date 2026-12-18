@@ -5,7 +5,6 @@ const { createRequire } = require('node:module');
 const { resolve, join, sep, basename } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { mkdtempSync, readFileSync, existsSync, rmSync } = require('node:fs');
-const { tmpdir } = require('node:os');
 const { createServer } = require('node:http');
 const { Readable } = require('node:stream');
 const { randomUUID } = require('node:crypto');
@@ -21,10 +20,10 @@ const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const raw = 'Literal \\n plus actual\r\nline@column <img>';
 const escape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r/g, '&#13;');
 const cell = (address, value) => `<c r="${address}" t="inlineStr"><is><t xml:space="preserve">${escape(value)}</t></is></c>`;
-async function workbook(JSZip, role) {
+async function workbook(JSZip, role, duplicate = false) {
     const rows = role === 'normal' ? [cell('A1', 'ID') + cell('B1', 'Notes') + cell('C1', 'Name') + cell('D1', 'Translation'),
         ...Array.from({ length: 23 }, (_, i) => cell('A' + (i + 2), 'same-' + i) + cell('B' + (i + 2), 'Developer blade note')
-            + cell('C' + (i + 2), 'Blade ' + i) + cell('D' + (i + 2), i ? 'Original blade ' + i : raw))]
+            + cell('C' + (i + 2), duplicate ? 'Vorana' : 'Blade ' + i) + cell('D' + (i + 2), duplicate ? 'Vorana FR' : i ? 'Original blade ' + i : raw))]
         : [cell('A1', 'ID') + cell('C1', 'Text') + cell('D1', 'MS') + cell('E1', 'FS'),
             cell('A2', 'same-0') + cell('C2', 'Blade form') + cell('D2', 'Original form') + cell('E2', 'Original feminine')];
     const zip = new JSZip();
@@ -40,7 +39,7 @@ async function run() {
     const load = name => import(pathToFileURL(join(apiRoot, 'src', name)).href);
     const [{ loadConfig }, { openDatabase, CloudStore }, { createApp }] = await Promise.all([load('config.js'), load('database.js'), load('app.js')]);
     const express = fromApi('express'), JSZip = fromApi('jszip');
-    const directory = mkdtempSync(join(tmpdir(), 'sdeditor-lookup-')), secret = randomUUID();
+    const temp = resolve(__dirname, '../temp'), directory = mkdtempSync(join(temp, 'sdeditor-lookup-')), secret = randomUUID();
     const frontend = express(), frontendServer = createServer(frontend);
     await new Promise(done => frontendServer.listen(0, '127.0.0.1', done));
     const origin = 'http://127.0.0.1:' + frontendServer.address().port;
@@ -69,7 +68,7 @@ async function run() {
             if (contentMode === 'clienttext') {
                 const units = [], assets = [];
                 for (const role of ['normal', 'gender']) {
-                    const bytes = await workbook(JSZip, role), filename = role === 'normal' ? 'French.xlsm' : 'French_Gender.xlsm';
+                    const bytes = await workbook(JSZip, role, key === 'New CT'), filename = role === 'normal' ? 'French.xlsm' : 'French_Gender.xlsm';
                     const parsed = await Codec.parseWorkbook(bytes, { filename, role });
                     units.push(...parsed.units); assets.push({ role, hash: parsed.artifactHash, parserVersion: parsed.parserVersion });
                     await api.locals.content.receiveAsset(created.upload.id, role, 'fixture-admin', Readable.from([bytes]), filename);
@@ -88,6 +87,10 @@ async function run() {
         browser = await playwright.chromium.launch({ executablePath, headless: true, args: ['--disable-gpu'] });
         const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, ignoreHTTPSErrors: true });
         const page = await context.newPage(), failures = [], requests = [];
+        for (const [url, path] of [
+            ['**/vue/3.0.11/vue.global.prod.js', process.env.FIXTURE_VUE_PATH || join(temp, 'clienttext-fixture-vue.min.js')],
+            ['**/jsdiff/8.0.1/diff.min.js', process.env.FIXTURE_DIFF_PATH || join(temp, 'sd-fixture-diff.min.js')],
+        ]) if (existsSync(path)) await page.route(url, route => route.fulfill({path,contentType:'text/javascript'}));
         page.on('pageerror', error => failures.push(error.message)); page.on('request', request => requests.push({ url: request.url(), method: request.method() }));
         await page.goto(origin + '/?cloudApi=' + encodeURIComponent(apiOrigin));
         await page.waitForFunction(() => {
@@ -127,7 +130,10 @@ async function run() {
         await page.waitForFunction(() => !window.__lookupFixtureApp.lookupPreparing && window.__lookupFixtureApp.lookupMissingReferenceCount === 0);
         assert.equal(await page.evaluate(() => window.__lookupFixtureApp.lookupPreparationError), '');
         assert.deepEqual(await identity(), before, 'Completed preparation preserves the active editor and collaboration');
-        assert.equal(requests.slice(requestStart).filter(request => /\/collaboration\/rooms/.test(request.url) && request.method === 'POST').length, 0, 'Reference preparation never joins a room');
+        // The active editor can renew a realtime ticket without joining another room.
+        const roomWrites = start => requests.slice(start).filter(request => request.method === 'POST'
+            && /\/collaboration\/(?:join|rooms)/.test(request.url) && !/\/ticket$/.test(request.url));
+        assert.deepEqual(roomWrites(requestStart), [], 'Reference preparation never joins or writes to a room');
         await page.evaluate(async ({ groupId }) => {
             const vm = window.__lookupFixtureApp, scope = { ...vm.editorLookupSession().scope, groupId, language: 'French' };
             const unit = (await vm._ctStore.getUnits(scope)).find(unit => unit.role === 'normal' && unit.recordId === 'same-0');
@@ -153,18 +159,81 @@ async function run() {
         await search.fill('Secret reference draft'); await page.waitForFunction(() => window.__lookupFixtureApp.lookupAppliedQuery === 'Secret reference draft');
         assert.equal(await page.evaluate(() => window.__lookupFixtureApp.lookupResultCount), 0, 'Unsaved drafts are excluded from references');
         await context.setOffline(false);
+        const fresh = await upload('clienttext', 'New CT');
         await page.evaluate(async ({ version, group }) => {
-            const vm = window.__lookupFixtureApp; await vm.ctOpenGroup(version, group, 'French');
+            const vm = window.__lookupFixtureApp; await vm.managedReadDetails(version.id, false);
+            await vm.ctOpenGroup(version, group, 'French');
             await vm.ctSelect(vm.ctUnits.find(unit => unit.role === 'normal' && unit.recordId === 'same-0'), true);
+            const store = vm._ctStore;
+            window.__lookupReads = [];
+            for (const name of ['getUnits','getSaved','scanReference']) {
+                const original = store[name];
+                store[name] = function(scope,...args) {
+                    window.__lookupReads.push([name, scope.groupId]);
+                    return original.call(this, scope, ...args);
+                };
+            }
         }, { version, group: second });
         await page.getByRole('button', { name: 'Lookup', exact: true }).click();
-        await page.waitForFunction(() => window.__lookupFixtureApp.ctTool === 'lookup' && window.__lookupFixtureApp.lookupCatalogSources.length === 3);
+        await page.waitForFunction(id => window.__lookupFixtureApp.ctTool === 'lookup'
+            && window.__lookupFixtureApp.lookupCatalogSources.length === 1 && window.__lookupFixtureApp.lookupCatalogSources[0].groupId === id, second.id);
         const ctPanel = page.locator('#ctFullEditorSidebarHost #editorLookupPanel');
         await ctPanel.getByRole('button', { name: 'Lookup filters' }).click();
-        await ctPanel.locator('#editorLookupMode').selectOption('statdescription'); await ctPanel.locator('#editorLookupSearch').fill('Blade');
+        await ctPanel.locator('#editorLookupSearch').fill('Blade');
+        await page.waitForFunction(() => window.__lookupFixtureApp.lookupAppliedQuery === 'Blade');
+        await ctPanel.locator('#editorLookupSearch').fill('same-1');
+        await page.waitForFunction(() => window.__lookupFixtureApp.lookupAppliedQuery === 'same-1');
+        const recent = ctPanel.getByRole('combobox', { name: 'Recent searches' });
+        await recent.selectOption('Blade');
+        assert.equal(await recent.inputValue(), '');
+        assert.equal(await ctPanel.locator('#editorLookupSearch').inputValue(), 'Blade');
+        const ctBefore = await identity();
+        const siblingReads = () => page.evaluate(() => window.__lookupReads.filter(([, id]) => id !== window.__lookupFixtureApp.ctWorkspace.scope.groupId));
+        assert.deepEqual(await siblingReads(), [], 'Searching the open file does not read sibling workbooks');
+        await ctPanel.locator('#editorLookupMode').selectOption('statdescription');
+        await ctPanel.locator('#editorLookupGroup').selectOption(sdGroup.id);
         await page.waitForFunction(() => window.__lookupFixtureApp.lookupAppliedQuery === 'Blade' && window.__lookupFixtureApp.lookupResultCount === 1);
         await ctPanel.locator('.lookupResult').click();
         assert.equal(await page.evaluate(() => window.__lookupFixtureApp.lookupSelectedReference.blocks[0].isTable), true, 'ClientText uses SD reference/table behavior for SD siblings');
+        await ctPanel.locator('#editorLookupMode').selectOption('all');
+        const picker = ctPanel.locator('#editorLookupGroup');
+        await picker.selectOption(first.id);
+        await page.waitForFunction(() => window.__lookupFixtureApp.lookupResultCount > 20);
+        await ctPanel.locator('#editorLookupSearch').fill('same-0');
+        await ctPanel.locator('.lookupResult').filter({ hasText: 'normal · Normal · same-0' }).click();
+        assert.equal(await page.evaluate(() => window.__lookupFixtureApp.lookupSelectedReference.blocks[0].translation), '');
+        const newDownloads = () => requests.filter(request => request.url.includes('/' + fresh.id + '/assets/'));
+        await picker.selectOption(fresh.id);
+        const prepare = ctPanel.getByRole('button', { name: 'Prepare', exact: true });
+        await prepare.waitFor();
+        assert.equal(await recent.count(), 0, 'A carried search is not written to the new group');
+        assert.equal(newDownloads().length, 0, 'Selecting an uncached group does not download originals');
+        await ctPanel.locator('#editorLookupSearch').fill('Vorana');
+        await prepare.click();
+        await page.waitForFunction(() => !window.__lookupFixtureApp.lookupPreparing);
+        assert.equal(await page.evaluate(() => window.__lookupFixtureApp.lookupPreparationError), '');
+        await page.waitForFunction(() => window.__lookupFixtureApp.lookupAppliedQuery === 'Vorana' && window.__lookupFixtureApp.lookupResultCount === 1);
+        assert.ok(newDownloads().length > 0, 'The distinct original was prepared explicitly');
+        await ctPanel.locator('.lookupResult').filter({ hasText: '23 matches' }).click();
+        assert.equal(await ctPanel.locator('#editorLookupRecord option:enabled').count(), 20);
+        await ctPanel.getByRole('button', {name:'Next matching records'}).click();
+        assert.equal(await ctPanel.locator('#editorLookupRecord option:enabled').count(), 3);
+        await ctPanel.locator('#editorLookupRecord').selectOption({index:1});
+        const selected = await page.evaluate(() => window.__lookupFixtureApp.lookupSelectedReference.filename);
+        await ctPanel.getByRole('button', {name:'Compare version'}).click();
+        await page.locator('#ctVersionSelect').waitFor();
+        assert.deepEqual(await page.evaluate(() => {
+            const vm = window.__lookupFixtureApp;
+            return [vm.ctVersionView.recordId,vm.ctVersionView.value,vm._ctVersionRun.context.scope.groupId];
+        }), [selected,'Vorana FR',fresh.id]);
+        await page.keyboard.press('Escape');
+        await page.locator('#ctVersionSelect').waitFor({state:'hidden'});
+        await page.locator('.sideTabs:visible button').filter({hasText:'Dictionary'}).click();
+        await page.locator('.lookupTab:visible').click();
+        await page.waitForFunction(() => !window.__lookupFixtureApp._lookupCatalogRun && window.__lookupFixtureApp.lookupSelectedReference);
+        assert.deepEqual(await siblingReads(),
+            [['scanReference',first.id],['scanReference',fresh.id]], 'Sibling search streams once per selection without aggregate reads');
+        assert.deepEqual(await identity(), ctBefore, 'Opening references preserves the active workbook, record and collaboration');
         const activeUnit = await page.evaluate(() => window.__lookupFixtureApp.ctSelection);
         await page.keyboard.press('Control+f'); assert.equal(await ctPanel.locator('#editorLookupSearch').evaluate(input => input === document.activeElement), true);
         assert.equal(await page.evaluate(() => window.__lookupFixtureApp.ctSelection), activeUnit, 'Lookup keyboard focus does not navigate the active ClientText record');
@@ -172,13 +241,15 @@ async function run() {
             await page.evaluate(theme => document.documentElement.setAttribute('data-theme', theme), theme);
             await page.setViewportSize({ width: 1100, height: 850 });
             assert.ok(await ctPanel.isVisible(), theme + ': shared sidebar remains visible in resized desktop');
+            assert.ok(await ctPanel.locator('.lookupSearch').evaluate(node => node.clientWidth + 1 >= node.scrollWidth),
+                theme + ': search and recent controls fit');
         }
-        assert.deepEqual(failures, []); console.log('PASS: shared SD/ClientText lookup, offline cached references, pagination, blank Saved overlays, excluded drafts, duplicate/raw identities, cancellation and unchanged active pointers/rooms.');
+        assert.deepEqual(failures, []); console.log('PASS: mixed SD search, CT single-group streaming and Prepare, grouped record selection, Compare, recent queries, round trips, blank saves, drafts and unchanged active pointers.');
     } finally {
         await browser?.close(); api.locals.collaborationRealtime.close();
         await Promise.all([new Promise(done => frontendServer.close(done)), new Promise(done => apiServer.close(done))]);
         database.close();
-        if (!resolve(directory).startsWith(resolve(tmpdir()) + sep) || !basename(directory).startsWith('sdeditor-lookup-')) throw new Error('Refusing cleanup outside the disposable fixture directory.');
+        if (!resolve(directory).startsWith(temp + sep) || !basename(directory).startsWith('sdeditor-lookup-')) throw new Error('Refusing cleanup outside the disposable fixture directory.');
         rmSync(directory, { recursive: true, force: true });
     }
 }

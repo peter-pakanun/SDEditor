@@ -386,6 +386,12 @@
             if(descriptor && (descriptor.assetHash!==hash || descriptor.role!==asset.role || descriptor.parserVersion!==parserVersion))throw new Error('ClientText original differs from its descriptor.');
             return {hash,parserVersion,id:S.originalCacheKey(hash,parserVersion,asset.role,cacheOptions({...asset,descriptor}))};
         }
+        function accountOriginal(summary, sheets, unit) {
+            S.addOriginalSummary(summary,unit);
+            const sheet=sheets.get(unit.sheet)||{role:unit.role,name:unit.sheet,unitCount:0,visibleCount:0,workloadCount:0};
+            sheet.unitCount++;sheet.visibleCount+=Number(unit.fields.some(field=>field.kind!=='gender' && field.source.trim()));
+            sheet.workloadCount+=Number(unit.fields.some(field=>field.originalMissing || field.outdated));sheets.set(unit.sheet,sheet);
+        }
         async function cacheOriginal(units,asset,descriptor,options={}) {
             const identity=cacheIdentity(asset,descriptor),id=identity.id;
             if(!Array.isArray(units) || !units.length || units.length!==descriptor.unitCount)throw new Error('ClientText original record count differs from its descriptor.');
@@ -396,21 +402,20 @@
             const parsed={...asset.parsed,parserVersion:identity.parserVersion,units:undefined};
             const originalAsset={...asset,hash:identity.hash,assetHash:identity.hash,parserVersion:identity.parserVersion,parsed};
             delete originalAsset.tree;delete originalAsset.treeStorage;delete originalAsset.descriptor;delete originalAsset.cacheKey;
-            await transaction([stores.cacheMeta,stores.cacheAssets],'readwrite',async tx=>{
+            const completedByPeer=await transaction([stores.cacheMeta,stores.cacheAssets],'readwrite',async tx=>{
                 const current=await get(tx,stores.cacheMeta,key(id,'meta'));
                 if(current && current.unitCount!==units.length)throw new Error('ClientText cache changed during preparation.');
+                if(current?.state==='ready')return {cacheKey:id,summary:current.summary};
                 put(tx,stores.cacheAssets,id,'asset',originalAsset);
                 put(tx,stores.cacheMeta,id,'meta',{cacheKey:id,hash:identity.hash,parserVersion:identity.parserVersion,role:asset.role,state:current?.state||'importing',imported:current?.imported||0,unitCount:units.length});
             },options);
+            if(completedByPeer)return completedByPeer;
             let imported=metadata?.imported||0;
             for(let start=0;start<units.length;start+=128){
                 guard(options);const batch=units.slice(start,start+128).map(input=>{
                     const unit=S.normalizeUnit(input);
                     if(unit.role!==asset.role || used.has(unit.id))throw new Error('Duplicate or misplaced ClientText original unit.');
-                    used.add(unit.id);S.addOriginalSummary(summary,unit);
-                    const sheet=sheets.get(unit.sheet)||{role:unit.role,name:unit.sheet,unitCount:0,visibleCount:0,workloadCount:0};
-                    sheet.unitCount++;sheet.visibleCount+=Number(unit.fields.some(field=>field.kind!=='gender' && field.source.trim()));
-                    sheet.workloadCount+=Number(unit.fields.some(field=>field.originalMissing || field.outdated));sheets.set(unit.sheet,sheet);
+                    used.add(unit.id);accountOriginal(summary,sheets,unit);
                     return unit;
                 });
                 // Cache inputs can arrive in worksheet order on a fresh parse,
@@ -434,6 +439,131 @@
                 put(tx,stores.cacheMeta,id,'meta',{...current,state:'ready',summary,sheets:[...sheets.values()]});
             },options);
             originalViews.delete(id);return {cacheKey:id,summary};
+        }
+        // A reference may be prepared while the editor already holds a large workbook.
+        // Never populate originalViews, migrate legacy work or activate the reference here.
+        async function prepareReference(rawScope, version, group, parse, options={}) {
+            const {scope,id}=capture(rawScope);
+            if(isLocal(scope) || group?.id!==scope.groupId || group.versionId!==scope.versionId
+                || group.contentMode!=='clienttext' || group.language!==scope.language || version?.id!==scope.versionId
+                || version.game!==scope.game || (version.branchId||'default')!==scope.branchId)
+                throw new Error('This workbook does not belong to the requested version or language.');
+            const assets=copy(group.assets || []), descriptors=assets.map(asset=>asset.descriptor || asset);
+            if(!descriptors.length || descriptors.length>2 || new Set(descriptors.map(d=>d.role)).size!==descriptors.length)
+                throw new Error('Expected a unique descriptor for each workbook file.');
+            const bindings={},summaries={},assetNames={};
+            let unitCount=0;
+            for(const [index,d] of descriptors.entries()) {
+                if(d.role!==assets[index].role || !Number.isSafeInteger(d.unitCount) || d.unitCount<=0 || d.unitCount>1000000
+                    || (assets[index].artifactHash && assets[index].artifactHash!==d.assetHash))
+                    throw new Error('Invalid original workbook descriptor.');
+                bindings[d.role]=S.originalCacheKey(d.assetHash,d.parserVersion,d.role,d);
+                unitCount+=d.unitCount;
+            }
+            const signature=S.hash({descriptors,unitCount});
+            function existing(meta) {
+                if(!meta)return false;
+                if(meta.signature!==signature || meta.state!=='ready' || meta.cacheMigration!=='complete'
+                    || descriptors.some(d=>meta.originalCaches?.[d.role]!==bindings[d.role]))
+                    throw new Error('This workbook has an existing or incomplete import. Open it normally to finish preparation.');
+                return true;
+            }
+            const prior=await one(id,stores.meta,'meta',options);
+            if(existing(prior))return prior;
+            for(const [index,d] of descriptors.entries()){
+                guard(options);
+                const cache=bindings[d.role],name=assets[index].filename || assets[index].name || d.role;
+                assetNames[d.role]=name;
+                const ready=await cacheReference(cache,d,name,scope.game,parse,options);
+                summaries[d.role]=ready.summary;
+            }
+            // Only the final transaction can make the group discoverable. Another
+            // tab's normal import or edits always take precedence.
+            return transaction([stores.meta,stores.cacheMeta],'readwrite',async tx=>{
+                const current=await get(tx,stores.meta,key(id,'meta'));
+                if(existing(current))return current;
+                for(const d of descriptors){
+                    const meta=await get(tx,stores.cacheMeta,key(bindings[d.role],'meta'));
+                    if(meta?.state!=='ready' || meta.unitCount!==d.unitCount)throw new Error('Workbook cache is incomplete.');
+                }
+                const metadata={version:copy(version),group:copy(group),...scope,state:'ready',storageProtocol:S.STORAGE_PROTOCOL,
+                    signature,originalCaches:bindings,summaries,descriptors,assetNames,imported:unitCount,unitCount,createdAt:Date.now(),
+                    cacheMigration:'complete',sequence:0};
+                guard(options);
+                put(tx,stores.meta,id,'meta',metadata,{accountId:scope.accountId});
+                return metadata;
+            },options);
+        }
+        async function cacheReference(id,descriptor,name,game,parse,options) {
+            const {assetHash:hash,parserVersion,role,unitCount}=descriptor;
+            const run=generationId(),summary=S.emptySummary(),sheets=new Map();
+            const cached=await transaction([stores.cacheMeta],'readwrite',async tx=>{
+                const meta=await get(tx,stores.cacheMeta,key(id,'meta'));
+                if(meta && (meta.unitCount!==unitCount || meta.hash!==hash || meta.parserVersion!==parserVersion || meta.role!==role))
+                    throw new Error('The cached workbook differs from the selected version.');
+                if(meta?.state==='ready')return meta;
+                if(meta && !meta.referenceRun)throw new Error('A workbook import is in progress. Finish that import before preparing a reference.');
+                put(tx,stores.cacheMeta,id,'meta',{cacheKey:id,hash,parserVersion,role,unitCount,state:'importing',referenceRun:run,imported:0});
+            },options);
+            if(cached){
+                // Cache keys are shared across releases. Check the retained
+                // file and its game evidence without materializing its units.
+                const asset=await one(id,stores.cacheAssets,'asset',options);
+                if(!asset || cacheIdentity(asset,descriptor).id!==id || !(asset.blob || asset.bytes || asset.buffer))
+                    throw new Error('The retained reference original is missing or incomplete.');
+                if(asset.parsed?.game && asset.parsed.game!==game)
+                    throw new Error('This reference workbook belongs to a different game.');
+                root.ClientTextCodec?.assertGame({sheets:asset.parsed?.sheets || cached.sheets},game);
+                return cached;
+            }
+            async function owner(tx){
+                const meta=await get(tx,stores.cacheMeta,key(id,'meta'));
+                if(meta?.referenceRun!==run)throw new Error('Another import has taken over workbook preparation.');
+                return meta;
+            }
+            try {
+                const onBatch=async inputs=>{
+                    guard(options);
+                    if(!inputs.length || inputs.length>128 || summary.loaded+inputs.length>unitCount)throw new Error('Unexpected workbook batch size.');
+                    const units=inputs.map(input=>{
+                        const unit=S.normalizeUnit(input);
+                        if(unit.role!==role)throw new Error('Unexpected workbook role.');
+                        accountOriginal(summary,sheets,unit);
+                        return unit;
+                    });
+                    await transaction([stores.cacheMeta,stores.cacheUnits],'readwrite',async tx=>{
+                        const meta=await owner(tx);
+                        for(const unit of units)put(tx,stores.cacheUnits,id,unit.id,{unit});
+                        put(tx,stores.cacheMeta,id,'meta',{...meta,imported:summary.loaded});
+                    },options);
+                };
+                const {parsed,blob}=await parse(descriptor,name,onBatch);
+                guard(options);
+                if(parsed?.artifactHash!==hash || parsed.parserVersion!==parserVersion || parsed.unitCount!==unitCount
+                    || parsed.game && parsed.game!==game || parsed.role && parsed.role!==role
+                    || summary.loaded!==unitCount || !(blob instanceof Blob))throw new Error('The original workbook differs from its published descriptor.');
+                return await transaction([stores.cacheMeta,stores.cacheAssets,stores.cacheUnits],'readwrite',async tx=>{
+                    const meta=await owner(tx);
+                    const count=await request(tx.objectStore(stores.cacheUnits).index('by_scope').count(id));
+                    if(count!==unitCount || meta.imported!==unitCount)throw new Error('The reference contains duplicate or missing records.');
+                    const ready={cacheKey:id,hash,parserVersion,role,unitCount,imported:count,state:'ready',summary,sheets:[...sheets.values()]};
+                    guard(options);
+                    put(tx,stores.cacheAssets,id,'asset',{role,name,hash,assetHash:hash,parserVersion,blob,parsed:{...parsed,units:undefined}});
+                    put(tx,stores.cacheMeta,id,'meta',ready);
+                    return ready;
+                },options);
+            } catch(error) {
+                // Clean up only this abandoned generation. A normal import clears
+                // referenceRun before writing rows and is never removed here.
+                await transaction([stores.cacheMeta,stores.cacheUnits],'readwrite',async tx=>{
+                    const current=await get(tx,stores.cacheMeta,key(id,'meta'));
+                    if(current?.referenceRun!==run)return;
+                    const prefix=JSON.stringify([id]).slice(0,-1)+',';
+                    tx.objectStore(stores.cacheUnits).delete((dependencies.keyRange||root.IDBKeyRange).bound(prefix,prefix+'\uffff'));
+                    del(tx,stores.cacheMeta,id,'meta');
+                }).catch(()=>{ /* A partial cache stays unreadable and can be retried. */ });
+                throw error;
+            }
         }
         async function getCachedOriginal(assetHash,parserVersion,role,options={}) {
             return readOriginalCache(S.originalCacheKey(assetHash,parserVersion,role,options),options);
@@ -634,6 +764,49 @@
             const metadata=await requireReady(capture(rawScope).id,options),cache=cacheForUnit(metadata,unitId);
             const unit=cache ? (await one(cache,stores.cacheUnits,unitId,options))?.unit : undefined;
             return unit && isLocal(rawScope)?validateLocalUnit(unit,unitId):unit;
+        }
+        async function getSavedUnit(rawScope, unitId, options) {
+            const {scope,id}=capture(rawScope);
+            const saved=await one(id,stores.saved,unitId,options);
+            if(!saved)return;
+            if(saved.unitId!==unitId)throw new Error('This save belongs to a different record.');
+            if(isLocal(scope))validateLocalRecord(await getUnit(scope,unitId,options),saved);
+            return saved;
+        }
+        // Read only one page of a sibling group's originals and matching Saved
+        // overlays. The consumer projects a compact index synchronously so the
+        // same read transaction can serve a consistent snapshot throughout.
+        async function scanReference(rawScope,visit,options={}) {
+            const {scope,id}=capture(rawScope),range=dependencies.keyRange || root.IDBKeyRange;
+            return transaction([stores.meta,stores.cacheMeta,stores.cacheUnits,stores.saved],'readonly',async tx=>{
+                const meta=await get(tx,stores.meta,key(id,'meta'));
+                validateLocalMetadata(scope,meta);
+                if(meta?.state!=='ready' || meta.cacheMigration!=='complete' || meta.localRestorePending)
+                    throw new Error('Open this workbook to finish its import before using it as a reference.');
+                for(const descriptor of meta.descriptors){
+                    const cache=meta.originalCaches?.[descriptor.role],info=await get(tx,stores.cacheMeta,key(cache,'meta'));
+                    if(info?.state!=='ready' || info.unitCount!==descriptor.unitCount
+                        || cache!==S.originalCacheKey(descriptor.assetHash,descriptor.parserVersion,descriptor.role,descriptor))
+                        throw new Error('The reference original does not match the selected workbook.');
+                    const prefix=JSON.stringify([cache]).slice(0,-1)+',';
+                    let last,count=0;
+                    do {
+                        guard(options);
+                        const rows=await request(tx.objectStore(stores.cacheUnits).getAll(range.bound(last||prefix,prefix+'\uffff',!!last,false),128));
+                        if(!rows.length)break;
+                        const units=rows.map(row=>row.value.unit);
+                        const savedRange=range.bound(key(id,units[0].id),key(id,units.at(-1).id));
+                        const work=await request(tx.objectStore(stores.saved).getAll(savedRange,129));
+                        const saved=Object.fromEntries(work.map(row=>[row.value.unitId,row.value]));
+                        if(work.length>units.length)throw new Error('Unexpected saved records for this workbook.');
+                        if(isLocal(scope))for(const unit of units)validateLocalRecord(validateLocalUnit(unit,unit.id),saved[unit.id]);
+                        guard(options);visit(units,saved);
+                        count+=units.length;last=rows.at(-1).key;
+                        if(rows.length<128)break;
+                    }while(count<info.unitCount);
+                    if(count!==info.unitCount)throw new Error('The reference workbook is incomplete.');
+                }
+            },options);
         }
         async function getUnitsByIds(rawScope, unitIds, options) {
             const metadata=await requireReady(capture(rawScope).id,options),ids=[...new Set(unitIds)];
@@ -839,6 +1012,10 @@
                 if(mtl)await mtl.resolveAcceptancesTx(tx,captured.scope,acceptedMtl,{jobId:input.jobId,now:after.savedAt});
                 if(tm)await tm.resolveAcceptancesTx(tx,captured.scope,acceptedTm,{jobId:input.jobId,now:after.savedAt});
                 put(tx,stores.saved,scope,unitId,after);
+                if(!isLocal(captured.scope)){
+                    currentMetadata.lookupRevision=(currentMetadata.lookupRevision||0)+1;
+                    put(tx,stores.meta,scope,'meta',currentMetadata,{accountId:captured.scope.accountId});
+                }
                 await learnMemory(tx,captured.scope,unit,after,input.jobId,after.origin);
                 put(tx,stores.history,scope,input.jobId,{id:input.jobId,unitId,before:before||null,after,origin:after.origin,createdAt:after.savedAt,...(Object.keys(intent.changes).length?{intentChanges:intent.changes}:{}),...(input.pendingResolution?{syncRecovery:{resolution:'reapply',operation:copy(priorPending),...(recoveryEditorValues?{editorBeforeValues:recoveryEditorValues}:{})}}:{})},{unitKey:key(scope,unitId)});
                 if(own(input,'expectedDraftRevision'))del(tx,stores.drafts,scope,unitId);
@@ -982,8 +1159,8 @@
         }
         async function acceptPendingPeer(rawScope,unitId,input,options={}){
             if(isLocal(rawScope))throw new TypeError('Private workbooks have no shared operations.');
-            const scope=capture(rawScope).id,signature=S.hash({unitId,...input});
-            return transaction([stores.saved,stores.outbox,stores.history,stores.receipts],'readwrite',async tx=>{
+            const {id:scope,scope:owner}=capture(rawScope),signature=S.hash({unitId,...input});
+            return transaction([stores.meta,stores.saved,stores.outbox,stores.history,stores.receipts],'readwrite',async tx=>{
                 const receipt=await get(tx,stores.receipts,key(scope,input.jobId));
                 if(receipt){if(receipt.signature!==signature)throw pendingError('Recovery job ID was reused.');return {saved:receipt.saved,replayed:true};}
                 const before=await get(tx,stores.saved,key(scope,unitId)),pending=await get(tx,stores.outbox,key(scope,unitId));
@@ -993,6 +1170,9 @@
                 const after={...before,...copy(peer),unitId,revision:before.revision+1,serverRevision:peer.revision,baseRevision:peer.revision,remoteBase:copy(peer),conflicts:copy(peer.conflicts || []),origin:'sync_resolution'};
                 delete after.syncRecovery;
                 put(tx,stores.saved,scope,unitId,after);del(tx,stores.outbox,scope,unitId);
+                const metadata=await get(tx,stores.meta,key(scope,'meta'));
+                metadata.lookupRevision=(metadata.lookupRevision||0)+1;
+                put(tx,stores.meta,scope,'meta',metadata,{accountId:owner.accountId});
                 put(tx,stores.history,scope,input.jobId,{id:input.jobId,unitId,before,after,origin:'sync_resolution',createdAt:Date.now(),syncRecovery:{resolution:'accept-peer',operation:copy(pending)}},{unitKey:key(scope,unitId)});
                 put(tx,stores.receipts,scope,input.jobId,{jobId:input.jobId,signature,unitId,saved:after,committedAt:Date.now()});
                 return {saved:after,replayed:false};
@@ -1104,7 +1284,7 @@
                 return row;
             },options);
         }
-        return { import:importContent,importContent,save,saveFieldBatch,getMetadata,getUnits,getUnitsByIds,getCompactUnits,getUnit,getSaved,getAsset,getProof,getCachedOriginal,migrateWorkspace,putDraft,getDraft,getFieldDraftValues,getDraftSummaries,discardDraft,
+        return { import:importContent,importContent,save,saveFieldBatch,getMetadata,getUnits,getUnitsByIds,getCompactUnits,getUnit,getSaved,getSavedUnit,scanReference,prepareReference,getAsset,getProof,getCachedOriginal,migrateWorkspace,putDraft,getDraft,getFieldDraftValues,getDraftSummaries,discardDraft,
             listHistory,listWorkspaces,getOutbox,getPendingRecovery,rejectOperation,acceptPendingPeer,markSending,applyRemote,acknowledge,putRequest,getRequest,listRequests,deleteRequest,seedMemory,seedPreviousVersion,getMemory,getMemoryHistory,normalizeScope,scopeKey };
     }
     return { stores,names,upgrade,normalizeScope,scopeKey,LOCAL_PROTOCOL,validateLocalMetadata,validateLocalRecord,create };

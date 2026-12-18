@@ -37,15 +37,24 @@
             } catch (error) { this.failed(error); }
         }
         receive(message) {
-            if (message?.type === 'ready' && message.version === 1) { clearTimeout(this.readyTimer); this.resolveReady(true); return; }
+            if (message?.type === 'ready' && message.version === 1) {
+                clearTimeout(this.readyTimer); this.canPrepareReference = !!message.parseReference; this.resolveReady(true); return;
+            }
             const request = this.pending.get(message?.id);
             if (!request) return;
-            if (message.type === 'progress') { request.onProgress?.(message.value); return; }
+            if (message.type === 'progress') {
+                try { request.onProgress?.(message.value); }
+                catch (error) { this.cancelRequest(message.id, error); }
+                return;
+            }
+            if (message.type === 'reference-batch') {
+                this.storeBatch(request, message); return;
+            }
             if (message.type === 'result-start' || message.type?.startsWith('stream-')) {
                 try {
                     if (message.type === 'result-start') { if (request.collector) throw new Error('ClientText worker result restarted.'); request.collector = Transport.collector(message.result); }
                     else { if (!request.collector) throw new Error('ClientText worker result has not started.'); request.collector.apply(message); }
-                } catch (error) { this.pending.delete(message.id); request.cleanup(); this.worker?.postMessage({ type: 'cancel', id: message.id }); request.reject(error); }
+                } catch (error) { this.cancelRequest(message.id, error); }
                 return;
             }
             if (!['result', 'error'].includes(message.type)) return;
@@ -55,6 +64,21 @@
                 catch (error) { request.reject(error); }
             }
             else request.reject(Object.assign(new Error(message.error?.message || 'ClientText workbook operation failed.'), message.error || {}));
+        }
+        async storeBatch(request, { id, units }) {
+            try {
+                if (!request.onBatch || request.writing || !Array.isArray(units) || !units.length || units.length > 128)
+                    throw new Error('Invalid ClientText reference batch.');
+                request.writing = true;
+                await request.onBatch(units);
+                request.writing = false;
+                if (this.pending.get(id) === request) this.worker.postMessage({ type: 'reference-written', id });
+            } catch (error) { this.cancelRequest(id, error); }
+        }
+        cancelRequest(id, error) {
+            const request = this.pending.get(id);
+            if (!request) return;
+            this.pending.delete(id); request.cleanup(); this.worker?.postMessage({ type: 'cancel', id }); request.reject(error);
         }
         failed(error) {
             clearTimeout(this.readyTimer); this.rejectReady(error);
@@ -68,14 +92,15 @@
             if (!this.worker) throw new Error('The ClientText workbook worker is unavailable.');
             const id = 'clienttext-' + (++this.counter), signal = options.signal;
             const plainOptions = { filename: options.filename, role: options.role, language: options.language, parserVersion: options.parserVersion, game: options.game };
+            if (type === 'parseReference') {
+                if (!this.canPrepareReference) throw new Error('Reload the editor to prepare workbook references.');
+                if (typeof options.onBatch !== 'function') throw new TypeError('A reference storage callback is required.');
+                plainOptions.expectedHash = options.expectedHash;
+            }
             return new Promise((resolve, reject) => {
-                const abort = () => {
-                    const request = this.pending.get(id);
-                    if (!request) return;
-                    this.pending.delete(id); request.cleanup(); this.worker?.postMessage({ type: 'cancel', id }); reject(abortError());
-                };
+                const abort = () => this.cancelRequest(id, abortError());
                 const cleanup = () => signal?.removeEventListener('abort', abort);
-                this.pending.set(id, { resolve, reject, cleanup, onProgress: options.onProgress });
+                this.pending.set(id, { resolve, reject, cleanup, onProgress: options.onProgress, onBatch: options.onBatch });
                 signal?.addEventListener('abort', abort, { once: true });
                 try {
                     // Transfer a private byte copy; retained originals must stay
@@ -102,6 +127,7 @@
             });
         }
         parseWorkbook(bytes, options) { return this.request('parseWorkbook', bytes, options); }
+        parseReference(bytes, options) { return this.request('parseReference', bytes, options); }
         buildDescriptors(units, assets = [], options) { return this.buildOriginals('buildDescriptors', units, assets, options); }
         buildManifest(units, assets = [], options) { return this.buildOriginals('buildManifest', units, assets, options); }
         buildOriginals(operation, units, assets = [], options) {

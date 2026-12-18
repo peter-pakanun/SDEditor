@@ -15,7 +15,8 @@ const sources={poe1:process.env.CLIENTTEXT_LOCAL_POE1 || 'C:/Users/lpeac/Downloa
 const hash=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const originals=Object.fromEntries(Object.entries(sources).map(([key,file])=>[key,{file,hash:hash(file),bytes:fs.statSync(file).size}]));
 const inputRun=process.pid+'-'+Date.now();
-const inputCopies=Object.fromEntries(Object.keys(sources).map(game=>[game,path.join(temp,'local-browser-input-'+game+'-'+inputRun,path.basename(sources[game]))]));
+const inputCopies=Object.fromEntries(Object.keys(sources).map(game=>[game,path.join(temp,'local-browser-input-'+game+'-'+inputRun,
+    process.argv.includes('--lookup-versions') && game==='poe2' ? 'Thai.xlsx' : path.basename(sources[game]))]));
 const profile=path.join(temp,'local-workbook-profile-'+Date.now());fs.mkdirSync(profile,{recursive:true});
 const reports=[],errors=[],networkWrites=[];
 reports.push=function(...items){for(const item of items)console.log('PASS '+JSON.stringify(item));return Array.prototype.push.apply(this,items);};
@@ -38,10 +39,16 @@ const server=createServer((req,res)=>{
 });
 let context,page,origin;
 async function launch(){
-    context=await chromium.launchPersistentContext(profile,{executablePath,headless:true,viewport:{width:1440,height:1000},acceptDownloads:true,args:['--disable-gpu']});
+    const args=['--disable-gpu'];
+    if(process.argv.includes('--limited-heap'))args.push('--js-flags=--max-old-space-size=2304');
+    context=await chromium.launchPersistentContext(profile,{executablePath,headless:true,viewport:{width:1440,height:1000},acceptDownloads:true,args});
     context.on('request',req=>{if(!['GET','HEAD','OPTIONS'].includes(req.method()))networkWrites.push({method:req.method(),url:req.url()});});
     // Do not reach real authorization or authoring endpoints from this fixture.
-    await context.route('**/*',route=>{const url=new URL(route.request().url());if(url.origin===origin || !/\/auth\/|\/v1\//.test(url.pathname))return route.continue();return route.abort();});
+    await context.route('**/*',route=>{const url=new URL(route.request().url());if(url.origin===origin || !process.argv.includes('--lookup-versions') && !/\/auth\/|\/v1\//.test(url.pathname))return route.continue();return route.abort();});
+    if(process.argv.includes('--lookup-versions')){
+        const diff=process.env.FIXTURE_DIFF_PATH || path.join(temp,'sd-fixture-diff.min.js');
+        if(fs.existsSync(diff))await context.route('**/jsdiff/8.0.1/diff.min.js',route=>route.fulfill({path:diff,contentType:'text/javascript'}));
+    }
     page=context.pages()[0]||await context.newPage();page.on('pageerror',e=>errors.push(e.message));
 }
 async function bootstrap(target=page,game='poe2'){
@@ -338,6 +345,10 @@ async function run(){
         if(process.argv.includes('--use-english-only')){await englishIntentCheck();return;}
         if(process.argv.includes('--intent-conflicts-only')){await intentConflictCheck();return;}
         if(process.argv.includes('--lookup-saves-only')){await lookupSaveCheck();return;}
+        if(process.argv.includes('--lookup-versions')){
+            await require('./clienttext-version-browser-check.cjs')({page,context,bootstrap,importReal,temp,reports,errors,networkWrites,profile,hash});
+            return;
+        }
         if(process.argv.includes('--lease-probe-only')){
             const lease=await page.evaluate(async()=>{
                 const vm=window.__localApp,store=vm._ctLocalStore,scope={...vm.ctRequestScope(),language:'Thai',versionId:'local:test:'+crypto.randomUUID(),groupId:'local:test:'+crypto.randomUUID()},fieldId=JSON.stringify(['Text',null]);

@@ -118,7 +118,7 @@
         if (root.crypto?.subtle) return Array.from(new Uint8Array(await root.crypto.subtle.digest('SHA-256', bytes)), x => x.toString(16).padStart(2, '0')).join('');
         return State.sha256(bytes);
     }
-    async function open(bytes) {
+    async function open(bytes, reference = false) {
         if (!JSZip || typeof XMLParser !== 'function') throw error('ClientText workbook dependencies are unavailable.');
         let zip;
         // Inspect declared expanded sizes before asking JSZip to inflate/check every package part.
@@ -130,6 +130,10 @@
             if (path(entry.name) !== entry.name || entry.unsafeOriginalName && entry.unsafeOriginalName !== entry.name) throw error('The workbook contains an unsafe ZIP path.');
             const size = entry._data?.uncompressedSize || 0;
             expanded += size;
+            if (reference) {
+                if (size > 64 * MiB || expanded > 384 * MiB) referenceLimit('expanded workbook');
+                if (entry.name.startsWith('xl/worksheets/') && size > 32 * MiB) referenceLimit(entry.name);
+            }
             if (size > 128 * 1024 * 1024 || expanded > 768 * 1024 * 1024) throw error('The workbook exceeds the supported expanded size.');
         }
         try { return await JSZip.loadAsync(bytes, { checkCRC32: true }); }
@@ -139,6 +143,97 @@
         const entry = zip.file(name);
         if (!entry) { if (optional) return null; throw error('Missing workbook part: ' + name + '.'); }
         return entry.async('string');
+    }
+    // Preparation runs alongside an open editor. Bound each inflated ZIP part
+    // before reading it and build XML nodes for only a small window of rows.
+    // Normal import/export retain their existing size limits and parser.
+    const MiB = 1024 * 1024;
+    function referenceLimit(partName) {
+        throw error('This workbook is too large to prepare as a reference (' + partName + ').', 'CLIENTTEXT_REFERENCE_LIMIT');
+    }
+    function checkReference(options) {
+        if (options.signal?.aborted || options.guard && !options.guard())
+            throw Object.assign(new Error('ClientText reference preparation cancelled.'), { name: 'AbortError', stale: true });
+    }
+    async function referencePart(zip, name, optional, limit = 2 * MiB) {
+        if (zip.file(name)?._data?.uncompressedSize > limit) referenceLimit(name);
+        return part(zip, name, optional);
+    }
+    // Locate whole, direct children of sst / worksheet.sheetData. Never split
+    // on markup in a comment, quoted attribute or CDATA. The regular validating
+    // XML parser still handles both the envelope and each complete fragment.
+    function referenceTable(source, name, table, child) {
+        const depth = table === 'sst' ? 1 : 2, stack = [], ranges = [];
+        const tags = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)([\w.:-]+)(?:[^<>"']|"[^"]*"|'[^']*')*>/g;
+        let start, end, offset, itemName, elements = 0, outside = 0;
+        if (/<!DOCTYPE|<!ENTITY/i.test(source)) throw error('XML entities or document types are unsupported: ' + name + '.');
+        for (let tag; (tag = tags.exec(source));) {
+            if (!tag[2]) continue;
+            const closing = tag[1], qualified = tag[2], single = tag[0].endsWith('/>');
+            if (!closing) {
+                stack.push(qualified);
+                if (stack.length > 128) referenceLimit(name);
+                if (stack.length === depth && qualified.split(':').pop() === table && (depth === 1 || stack[0].split(':').pop() === 'worksheet')) {
+                    if (start !== undefined) throw error('Duplicate ' + table + ' in ' + name + '.');
+                    offset = start = tags.lastIndex;
+                }
+                if (start !== undefined && end === undefined && stack.length === depth + 1 && qualified.split(':').pop() === child) {
+                    if (itemName && itemName !== qualified) throw error('Ambiguous XML element: ' + child + '.');
+                    itemName = qualified;
+                }
+                if (start === undefined || end !== undefined) {
+                    if (++outside > 32768) referenceLimit(name);
+                } else if (++elements > 16384) referenceLimit(name);
+            }
+            if (!closing && !single) continue;
+            if (stack.pop() !== qualified) throw error('Unmatched XML element in ' + name + '.');
+            if (start === undefined || end !== undefined) continue;
+            if (stack.length === depth - 1) {
+                end = single ? start : tag.index;
+                if (end > offset) ranges.push([offset, end]);
+            } else if (stack.length === depth && (tags.lastIndex - offset >= 128 * 1024 || elements >= 4096)) {
+                ranges.push([offset, tags.lastIndex]);
+                offset = tags.lastIndex; elements = 0;
+            }
+        }
+        if (stack.length || end === undefined) throw error('Incomplete or missing ' + table + ' in ' + name + '.');
+        if (start + source.length - end > 2 * MiB) referenceLimit(name);
+        const envelope = xml(source.slice(0, start) + source.slice(end), name);
+        const items = {
+            *[Symbol.iterator]() {
+                for (const [from, to] of ranges) {
+                    if (to - from > MiB) referenceLimit(name);
+                    const batch = xml('<batch>' + source.slice(from, to) + '</batch>', name);
+                    yield* array(local(batch.batch, child));
+                }
+            }
+        };
+        return { envelope, items };
+    }
+    async function sharedTable(zip, reference, options) {
+        if (!reference) {
+            const source = await part(zip, 'xl/sharedStrings.xml', true);
+            const nodes = source === null ? [] : array(local(local(xml(source, 'shared strings'), 'sst'), 'si'));
+            return { shared: nodes.map(item => decodeExcel(textRuns(item))), rich: i => runStyles(nodes[i]) };
+        }
+        const source = await referencePart(zip, 'xl/sharedStrings.xml', true, 64 * MiB);
+        const shared = [], rich = [];
+        if (source !== null) {
+            const items = referenceTable(source, 'shared strings', 'sst', 'si').items;
+            let characters = 0;
+            for (const item of items) {
+                const text = decodeExcel(textRuns(item));
+                if (shared.length >= 1000000 || text.length > 65536 || (characters += text.length) > 32 * MiB) referenceLimit('shared strings');
+                if (shared.length && shared.length % 16384 === 0) {
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                    checkReference(options);
+                }
+                // Only the italic flags of rich header runs are needed later.
+                if (local(item, 'r') !== undefined) rich[shared.length] = runStyles(item);
+                shared.push(text);
+            }
+        }
+        return { shared, rich: i => rich[i] || [] };
     }
     function styleData(document) {
         const sheet = local(document, 'styleSheet') || {}, fills = array(local(local(sheet, 'fills'), 'fill')),
@@ -181,18 +276,22 @@
         if (type && !['n', 'str', 'b', 'e', 'd'].includes(type)) throw error('Unsupported worksheet cell type: ' + location + '.');
         return decodeExcel(raw);
     }
-    function headerItalic(cell, row, columns, styles, shared, location) {
+    function runStyles(node) {
+        return [...new Set(array(local(node, 'r')).filter(run => textRuns(run).trim()).map(run => {
+            const italic = local(local(run, 'rPr'), 'i');
+            return italic === undefined ? undefined : enabled(attr(italic, 'val'));
+        }))];
+    }
+    function headerItalic(cell, row, columns, styles, rich, location) {
         const number = column(attr(cell, 'r'));
         let styleId = '0';
         for (const item of columns) if (number >= Number(attr(item, 'min')) && number <= Number(attr(item, 'max')))
             styleId = attr(item, 'style') ?? '0';
         if (attr(row, 's') !== undefined && attr(row, 'customFormat') !== undefined && enabled(attr(row, 'customFormat'))) styleId = attr(row, 's');
         styleId = attr(cell, 's') ?? styleId;
-        const inherited = styles.italic(styleId, location), node = attr(cell, 't') === 's' ? shared[Number(scalar(local(cell, 'v')))] : local(cell, 'is');
-        const values = new Set(array(local(node, 'r')).filter(run => textRuns(run).trim()).map(run => {
-            const italic = local(local(run, 'rPr'), 'i');
-            return italic === undefined ? inherited : enabled(attr(italic, 'val'));
-        }));
+        const inherited = styles.italic(styleId, location);
+        const runs = attr(cell, 't') === 's' ? rich(Number(scalar(local(cell, 'v')))) : runStyles(local(cell, 'is'));
+        const values = new Set(runs.map(italic => italic ?? inherited));
         if (values.size > 1) throw error('Mixed italic formatting in header ' + location + '.', 'CLIENTTEXT_LAYOUT_CHANGED');
         return values.size ? values.values().next().value : inherited;
     }
@@ -262,29 +361,45 @@
         for (const item of metadata) if (!reference(item) && !NOTES.has(item.name) && !METADATA.has(item.name) && item.name !== 'Context') warnings.push({ code: 'CLIENTTEXT_METADATA_COLUMN', sheet, cell: letters(item.column) + '1', message: 'Unrecognized metadata column retained: ' + item.name + '.' });
         return { idColumn: id[0].column, definitions, metadata };
     }
-    async function parseWorkbook(input, options = {}) {
+    function parseWorkbook(input, options = {}) { return parse(input, options, false); }
+    function parseReference(input, options = {}) { return parse(input, options, true); }
+    async function parse(input, options, reference) {
+        if (reference) {
+            if (typeof options.onBatch !== 'function') throw new TypeError('A reference storage callback is required.');
+            checkReference(options);
+            if ((input?.size ?? input?.byteLength) > 64 * MiB) referenceLimit('download');
+        }
         const bytes = await bytesOf(input), filename = String(options.filename || 'ClientText.xlsx'), role = options.role || (/gender/i.test(filename) ? 'gender' : 'normal'), language = String(options.language || '');
         const version = parserVersion(options.parserVersion === undefined ? PARSER_VERSION : options.parserVersion);
         if (!/\.(xlsx|xlsm)$/i.test(filename) || !['normal', 'gender'].includes(role)) throw error('ClientText requires an .xlsx/.xlsm filename and normal/gender role.');
-        const progress = options.onProgress || (() => {}), warnings = [], sheets = [], units = [];
+        const progress = options.onProgress || (() => {}), warnings = [], sheets = [], markers = [];
+        let units = [], unitCount = 0, batchSize = 0, headerSize = 0;
+        async function flush() {
+            checkReference(options);
+            await options.onBatch(units);
+            checkReference(options);
+            units = []; batchSize = 0;
+        }
         progress({ phase: 'opening', processed: 0, total: 1, percent: 0, sheet: '' });
-        const zip = await open(bytes);
-        const types = xml(await part(zip, '[Content_Types].xml'), '[Content_Types].xml');
+        const hash = reference ? await rawHash(bytes) : undefined;
+        if (reference && options.expectedHash && options.expectedHash !== hash)
+            throw error('The original workbook hash differs from its published descriptor.', 'CLIENTTEXT_REFERENCE_HASH');
+        const zip = await open(bytes, reference);
+        const read = reference ? referencePart : part;
+        const types = xml(await read(zip, '[Content_Types].xml'), '[Content_Types].xml');
         const overrides = array(local(local(types, 'Types'), 'Override'));
         const workbookType = overrides.find(item => attr(item, 'PartName') === '/xl/workbook.xml');
         const macroEnabled = /macroEnabled/.test(attr(workbookType, 'ContentType') || '');
         if (!!/\.xlsm$/i.test(filename) !== macroEnabled) throw error('The workbook filename does not match its XLSX/XLSM content type.');
-        const document = xml(await part(zip, 'xl/workbook.xml'), 'xl/workbook.xml'), relations = xml(await part(zip, 'xl/_rels/workbook.xml.rels'), 'workbook relationships');
+        const document = xml(await read(zip, 'xl/workbook.xml'), 'xl/workbook.xml'), relations = xml(await read(zip, 'xl/_rels/workbook.xml.rels'), 'workbook relationships');
         const relationMap = new Map();
         for (const relation of array(local(local(relations, 'Relationships'), 'Relationship'))) {
             const id = attr(relation, 'Id');
             if (relationMap.has(id)) throw error('Duplicate workbook relationship.');
             relationMap.set(id, relation);
         }
-        const stringPart = await part(zip, 'xl/sharedStrings.xml', true);
-        const sharedNodes = stringPart === null ? [] : array(local(local(xml(stringPart, 'shared strings'), 'sst'), 'si')),
-            shared = sharedNodes.map(item => decodeExcel(textRuns(item)));
-        const stylesPart = await part(zip, 'xl/styles.xml', true), styles = styleData(stylesPart ? xml(stylesPart, 'styles') : {});
+        const { shared, rich } = await sharedTable(zip, reference, options);
+        const stylesPart = await read(zip, 'xl/styles.xml', true), styles = styleData(stylesPart ? xml(stylesPart, 'styles') : {});
         const sheetItems = array(local(local(local(document, 'workbook'), 'sheets'), 'sheet')), names = new Set(), partPaths = new Set();
         if (!sheetItems.length || sheetItems.length > 1024) throw error('The workbook has an unsupported sheet count.');
         for (let index = 0; index < sheetItems.length; index++) {
@@ -295,16 +410,17 @@
             if (partPaths.has(sheetPath)) throw error('Multiple sheets point to the same worksheet.');
             partPaths.add(sheetPath);
             progress({ phase: 'parsing', processed: index, total: sheetItems.length, percent: index / sheetItems.length * 100, sheet: name });
-            const sheet = local(xml(await part(zip, sheetPath), sheetPath), 'worksheet');
+            if (reference) checkReference(options);
+            const sheetText = await read(zip, sheetPath, false, 32 * MiB);
+            const table = reference && referenceTable(sheetText, sheetPath, 'sheetData', 'row');
+            const sheet = local(table ? table.envelope : xml(sheetText, sheetPath), 'worksheet');
             if (!sheet) throw error('Missing worksheet root in ' + name + '.');
-            const rows = array(local(local(sheet, 'sheetData'), 'row'));
-            const rowIds = new Set(), records = new Set(), rowsByNumber = new Map();
+            const rows = table ? table.items : array(local(local(sheet, 'sheetData'), 'row'));
+            const rowIds = new Set(), records = new Set();
+            let first;
             for (const row of rows) {
-                const number = Number(attr(row, 'r'));
-                if (!Number.isSafeInteger(number) || number < 1 || number > 1048576 || rowIds.has(number)) throw error('Invalid or duplicate row in sheet ' + name + '.');
-                rowIds.add(number); rowsByNumber.set(number, row);
+                if (Number(attr(row, 'r')) === 1) { first = row; break; }
             }
-            const first = rowsByNumber.get(1);
             if (!first) throw error('Sheet ' + name + ' has no header row.');
             function cellsFor(row) {
                 const cells = new Map();
@@ -318,11 +434,12 @@
             const headerCells = cellsFor(first), headers = [], columns = array(local(local(sheet, 'cols'), 'col'));
             for (const [number, cell] of headerCells) {
                 const value = cellValue(cell, shared, name + '!' + attr(cell, 'r'), true, version);
+                if (reference && value && (headers.length >= 256 || value.length > 1024 || (headerSize += value.length + 64) > 512 * 1024)) referenceLimit('column headers');
                 if (value) headers.push({ column: number, name: value, ...(version === 'clienttext-v4'
-                    ? { italic: headerItalic(cell, first, columns, styles, sharedNodes, name + '!' + attr(cell, 'r')) } : {}) });
+                    ? { italic: headerItalic(cell, first, columns, styles, rich, name + '!' + attr(cell, 'r')) } : {}) });
             }
             headers.sort((a, b) => a.column - b.column);
-            const schema = layout(headers, name, warnings, version), start = units.length;
+            const schema = layout(headers, name, warnings, version), start = unitCount, counts = State.emptyColorCounts();
             if (local(sheet, 'conditionalFormatting') !== undefined) warnings.push({ code: 'CLIENTTEXT_CONDITIONAL_FORMATTING', sheet: name, message: 'Conditional formatting is preserved. Workload status uses direct cell fills; check any conditional Missing or Outdated colors before publishing.' });
             for (const merged of array(local(local(sheet, 'mergeCells'), 'mergeCell'))) {
                 const ref = attr(merged, 'ref'), match = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(ref || '');
@@ -332,6 +449,8 @@
             }
             for (const row of rows) {
                 const number = Number(attr(row, 'r'));
+                if (!Number.isSafeInteger(number) || number < 1 || number > 1048576 || rowIds.has(number)) throw error('Invalid or duplicate row in sheet ' + name + '.');
+                rowIds.add(number);
                 if (number === 1) continue;
                 const cells = cellsFor(row), read = (col, strict = false) => cellValue(cells.get(col), shared, name + '!' + letters(col) + number, strict, version), recordId = read(schema.idColumn, true);
                 if (!recordId.trim()) {
@@ -355,17 +474,34 @@
                     return field;
                 });
                 const metadata = Object.fromEntries(schema.metadata.filter(item => !NOTES.has(item.name)).map(item => [item.name, read(item.column)])), developerNotes = schema.metadata.filter(item => NOTES.has(item.name)).map(item => read(item.column)).filter(Boolean).join('\n');
-                units.push({ id: JSON.stringify([role, name, recordId]), role, sheet: name, recordId, fields, developerNotes, metadata });
-                if (units.length > 1000000) throw error('ClientText exceeds the supported record count.');
+                const unit = { id: JSON.stringify([role, name, recordId]), role, sheet: name, recordId, fields, developerNotes, metadata };
+                if (++unitCount > 1000000) throw error('ClientText exceeds the supported record count.');
+                if (reference) {
+                    if (warnings.length > 4096) referenceLimit('worksheet warnings');
+                    if (name === 'Characters' && detectGame({ units: [unit] })) markers.push({ sheet: name, recordId });
+                    // Repeated references to the same shared string can make a
+                    // compact XML row expand to an enormous structured clone.
+                    const size = unit.id.length + recordId.length + developerNotes.length
+                        + Object.keys(metadata).reduce((sum, key) => sum + key.length + metadata[key].length + 32, 0)
+                        + fields.reduce((sum, field) => sum + field.source.length + field.target.length + field.id.length * 2 + field.originalStyleId.length + 384, 0);
+                    if (size > 512 * 1024) referenceLimit('single record');
+                    const colors = State.colorCountsFor(unit);
+                    for (const key of Object.keys(counts)) counts[key] += colors[key];
+                    if (units.length && (units.length >= 128 || batchSize + size > 512 * 1024)) await flush();
+                    batchSize += size;
+                }
+                units.push(unit);
                 if (records.size % 1024 === 0) progress({ phase: 'parsing', processed: index, total: sheetItems.length, percent: index / sheetItems.length * 100, sheet: name, rows: records.size });
             }
-            sheets.push({ name, path: sheetPath, index, state: attr(item, 'state') || 'visible', headers, unitCount: units.length - start,
-                originalStatusCounts: workloadCounts(units.slice(start)) });
+            sheets.push({ name, path: sheetPath, index, state: attr(item, 'state') || 'visible', headers, unitCount: unitCount - start,
+                originalStatusCounts: reference ? counts : workloadCounts(units.slice(start)) });
         }
-        const artifactHash = await rawHash(bytes);
+        const artifactHash = hash ?? await rawHash(bytes);
+        const result = { version: VERSION, parserVersion: version, filename, role, language, artifactHash, assetHash: artifactHash, format: macroEnabled ? 'xlsm' : 'xlsx', sheets,
+            ...(reference ? { unitCount } : { units }), warnings };
+        result.game = assertGame(reference ? { sheets, units: markers } : result, options.game);
+        if (reference && units.length) await flush();
         progress({ phase: 'complete', processed: sheets.length, total: sheets.length, percent: 100, sheet: sheets[sheets.length - 1]?.name || '' });
-        const result = { version: VERSION, parserVersion: version, filename, role, language, artifactHash, assetHash: artifactHash, format: macroEnabled ? 'xlsm' : 'xlsx', sheets, units, warnings };
-        result.game = assertGame(result, options.game);
         return result;
     }
     function savedRecords(saved) {
@@ -573,5 +709,5 @@
         progress({ phase: 'complete', processed: parsed.sheets.length, total: parsed.sheets.length, percent: 100, sheet: '' });
         return result;
     }
-    return { VERSION, PARSER_VERSION, PARSER_VERSIONS, FORMS, CLASS_FORMS, FILLS, TAB_COLORS, detectGame, assertGame, parseWorkbook, exportWorkbook };
+    return { VERSION, PARSER_VERSION, PARSER_VERSIONS, FORMS, CLASS_FORMS, FILLS, TAB_COLORS, detectGame, assertGame, parseWorkbook, parseReference, exportWorkbook };
 });

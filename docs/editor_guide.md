@@ -335,17 +335,35 @@ The editor shows each string as a block:
 
 ### Reference Lookup
 
-Select **Lookup**, the second tab beside **Dictionary** in the right pane, to search references while keeping your current file and unsaved translation open. Both editor modes search prepared StatDescription and ClientText groups in the selected release, including records hidden by workspace search and status filters. Search filenames/IDs, stat identifiers and metadata, English, or translations. **Content mode** and **Content group** narrow the references. Results appear after typing pauses briefly; an empty query shows no results, and clearing the query clears the selected reference immediately. Matching query text is highlighted in the result cards; matching stat identifiers appear beneath the file path. Use **Search in** to narrow the search and **Previous / Next** to page through results. Check **Only with translation** to show only records with a non-blank translation in the selected reference language.
+Select **Lookup** beside **Dictionary** to search without leaving the file or draft you are editing. Search filenames, record IDs, metadata, English or translated text. The workspace search and status filters do not limit these references. Use **Search in** to narrow the query, **Only with translation** for nonblank translations, and the arrows to page through results.
+
+In **ClientText**, Lookup starts with the open workbook and the active Dictionary. Text matches appear before matches found only in IDs or metadata. Identical English and translated wording share one result. Select a result with multiple matches and choose the specific record and form in the lower pane. **Recent** recalls up to eight searches saved in this browser for this account, game, workbook, group and language.
+
+For a team release, open **Lookup filters** and choose a **Content group** to search another authorized workbook or StatDescriptions in that release. Switching groups keeps the query, editor and draft in place. Only the selected group is searchable alongside the Dictionary. Earlier versions are available for comparison. The StatDescription editor still searches its prepared groups together.
+
+Other ClientText groups show the stored metadata and available game labels. Open that workbook directly for tooltips that need context from other records.
 
 Select a result to read its English and translation blocks, with ClientText field/form context and Developer notes. Multiline text retains its line breaks; `@` separates StatDescription table columns and remains raw text in ClientText. Reference text can be selected and copied; **Copy** beside each language copies that entire text block. The **Reference language** selector changes only the lookup language; your editor language and draft stay in place. References use verified originals and saved translations, so unsaved changes in the current draft appear only in the editor. Already cached references work offline.
 
 The query and **Clear** stay visible above the results. Use the sliders button, **Lookup filters**, to open content mode/group, reference language, search scope, translated-only and reference preparation controls, like the main search bar. Escape closes open filters and returns focus to their button without changing the query or filter choices. With filters closed, Escape retains its usual search-clearing behavior. Compact previous/next arrows page through results; the result list and selected reference share the remaining height equally and scroll independently. The same Lookup component is used by both full and inline editors in both content modes.
 
-Choose **Prepare missing references** to make uncached groups available for reference. Preparation may download and parse originals when connected; it keeps your active editor, drafts and workspace selection in place. Only groups and languages your account can access are offered. Cancel stops the pending preparation and retains completed originals for the next reference load. StatDescription originals prepared only for Lookup stay in memory until reload or an account, language, mode or group change; ClientText reuses its existing original cache. A standalone local import searches its loaded content.
+Choose **Prepare** in ClientText to load the selected group if its original is missing. The StatDescription editor offers **Prepare missing references**. Preparation can download original files. **Cancel** stops the operation and retains complete copies. ClientText reuses verified originals stored in this browser. A StatDescription ZIP held only in memory may need preparation again after changing groups or reloading.
 
 The search and selected reference remain when you switch side tabs or move to another editor file. The configured search shortcut (**Ctrl+F**, or **Ctrl+D** in Settings) focuses the lookup search while Lookup is selected. **Esc** inside Lookup clears its search. Editor save and next/previous file shortcuts do not run while a Lookup control has focus.
 
 Saving translations keeps the current Lookup results and reference text stable. Run the search again (Enter in its search box), change the query or filters, or reopen Lookup to include the latest saved translations. Saves do not reload the reference catalog or search the workbook in the background.
+
+#### Compare a ClientText field across versions
+
+1. Select **Compare version** beside a ClientText reference in Lookup, or **Compare workbook versions** in the field toolbar. Lookup compares the chosen reference. The editor uses the current field, including any unsaved draft. If one English field covers several forms, use the toolbar for the specific translation.
+2. Choose a compatible local or team workbook under **Reference version**. If it needs **Prepare**, the first use can take longer because the editor downloads and verifies the workbook. Changing the selection alone does not download an original. A failed or cancelled preparation leaves your open file intact.
+3. Read the highlighted differences from the reference to the current wording. Removed text is struck through and additions underlined. **Compare characters** and **Show whitespace** help with small edits. Very long text may appear without highlights. **Esc** closes the viewer without clearing Lookup or changing the draft.
+
+**Latest saved** shows the local save or the team's accepted revision. **Original** shows the wording supplied in that workbook. A deliberate blank stays blank. When no save exists, the viewer labels the original. Offline, a verified team revision is marked **Last known team revision**. If the save cannot be verified, **Saved unavailable** lets you inspect the original separately. Private record IDs, search terms and draft text stay in the browser.
+
+Comparison requires an exact workbook role, sheet, record ID, heading and form. A moved row still matches. A renamed ID or missing form has no comparison. Select another version to continue. Revision history and Restore remain separate.
+
+An Outdated field can still compare its English automatically against an earlier original already on this device. If the original is missing, use **Prepare earlier workbook** in the revision menu. You can cancel without switching away from the current file.
 
 ### File Comments
 

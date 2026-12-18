@@ -499,7 +499,11 @@
           <div class="lookupControls sideControls">
             <div class="searchField lookupSearch">
               <label class="srOnly" for="editorLookupSearch">Search reference files</label>
-              <input id="editorLookupSearch" type="search" ref="lookupSearchInput" v-model="lookupQuery" @input="lookupSearchChanged" placeholder="Filename, stat, English, or translation…" autocomplete="off">
+              <input id="editorLookupSearch" type="search" ref="lookupSearchInput" v-model="lookupQuery" @input="lookupSearchChanged" :placeholder="lookupWorkbook ? 'Text, ID, or Dictionary…' : 'Filename, stat, English, or translation…'" autocomplete="off">
+              <select v-if="lookupWorkbook && lookupRecent.length" class="lookupRecent" :value="''" aria-label="Recent searches" v-tooltip="'Recent searches on this device'" @change="lookupRecallQuery">
+                <option value="" disabled selected>Recent</option>
+                <option v-for="term in lookupRecent" :key="term" :value="term">{{ term }}</option>
+              </select>
               <button type="button" class="clearSearch" @click="lookupClearSearch" :disabled="!lookupQuery">Clear</button>
               <button type="button" class="filterToggle caseSensitiveToggle" :class="{ active: lookupCaseSensitive }" @click="lookupToggleCaseSensitive" :aria-pressed="lookupCaseSensitive" aria-label="Case sensitive search" v-tooltip="'Case sensitive (Alt + C)'"><span aria-hidden="true">Aa</span></button>
               <button type="button" ref="lookupFiltersButton" class="filterToggle" :class="{ active: lookupFiltersVisible }" @click="lookupFiltersVisible = !lookupFiltersVisible" :aria-expanded="lookupFiltersVisible" aria-controls="editorLookupFilters" aria-label="Lookup filters" v-tooltip="'Lookup filters'"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h2m6 0h8M4 17h8m6 0h2"></path><circle cx="9" cy="7" r="3"></circle><circle cx="15" cy="17" r="3"></circle></svg></button>
@@ -507,14 +511,20 @@
           </div>
           <fieldset v-show="lookupFiltersVisible" id="editorLookupFilters" class="lookupFilters fileFilters" aria-label="Reference search filters">
             <div class="lookupOptions">
-              <label for="editorLookupMode">Content mode<select id="editorLookupMode" v-model="lookupModeFilter"><option value="all">All modes</option><option value="statdescription">StatDescription</option><option value="clienttext">ClientText</option></select></label>
-              <label for="editorLookupGroup">Content group<select id="editorLookupGroup" v-model="lookupGroupFilter"><option value="">All prepared groups</option><option v-for="group in lookupGroups" :key="group.id" :value="group.id">{{ group.label }}</option></select></label>
-              <label for="editorLookupLanguage">Reference language<select id="editorLookupLanguage" v-model="lookupLanguage"><option value="">{{ lang }} (editor language)</option><option v-for="language in lookupLanguages" :key="language" :value="language">{{ language }}</option></select></label>
+              <label for="editorLookupMode">Content mode<select id="editorLookupMode" v-model="lookupModeFilter"><option value="all">All modes</option><option value="statdescription" :disabled="lookupWorkbook && !lookupGroups.some(group => group.mode === 'statdescription')">StatDescription</option><option value="clienttext">ClientText</option></select></label>
+              <label for="editorLookupGroup">Content group<select id="editorLookupGroup" v-model="lookupGroupFilter">
+                <option v-if="!lookupWorkbook" value="">All prepared groups</option>
+                <option v-else value="" :disabled="lookupModeFilter === 'statdescription' || lookupActiveLanguage !== lookupEditorLanguage">{{ lookupModeFilter === 'statdescription' || lookupActiveLanguage !== lookupEditorLanguage ? 'Choose a group' : 'Open workbook' }}</option>
+                <template v-for="group in lookupGroups" :key="group.id">
+                  <option v-if="!lookupWorkbook || lookupModeFilter === 'all' || lookupModeFilter === group.mode" :value="group.id">{{ lookupWorkbook ? (group.mode === 'clienttext' ? 'ClientText · ' : 'StatDescription · ') : '' }}{{ group.label }}</option>
+                </template>
+              </select></label>
+              <label for="editorLookupLanguage">Reference language<select id="editorLookupLanguage" v-model="lookupLanguage"><option value="">{{ lookupEditorLanguage }} (editor language)</option><option v-for="language in lookupLanguages" :key="language" :value="language">{{ language }}</option></select></label>
               <label for="editorLookupScope">Search in<select id="editorLookupScope" v-model="lookupScope"><option value="all">All text</option><option value="path">Filename / ID / metadata</option><option value="english">English</option><option value="translation">Translation</option></select></label>
             </div>
             <label class="lookupTranslationFilter"><input type="checkbox" v-model="lookupTranslatedOnly"> Only with translation</label>
             <div v-if="lookupPreparationAvailable || lookupPreparing" class="lookupPreparation" ref="lookupPreparation">
-              <button v-if="!lookupPreparing" type="button" @click="lookupPrepareReferences">Prepare missing references<template v-if="lookupMissingReferenceCount"> ({{ lookupMissingReferenceCount }})</template></button>
+              <button v-if="!lookupPreparing" type="button" @click="lookupPrepareReferences"><template v-if="lookupWorkbook">Prepare</template><template v-else>Prepare missing references<template v-if="lookupMissingReferenceCount"> ({{ lookupMissingReferenceCount }})</template></template></button>
               <template v-else><span role="status">Preparing reference groups…</span><button type="button" @click="lookupCancelPreparation">Cancel</button></template>
             </div>
             <app-notice v-if="lookupPreparationError" class="cloudWarning" tone="error">{{ lookupPreparationError }}</app-notice>
@@ -527,27 +537,48 @@
             </div>
           <div class="lookupBody">
           <div class="lookupResults" ref="lookupResultsList" tabindex="0" aria-label="Reference search results">
-            <button v-for="result in lookupVisibleResults" :key="result.key || result.filepath" type="button" class="lookupResult" :class="{ active: lookupSelectedKey === (result.key || result.filepath) }" :aria-pressed="lookupSelectedKey === (result.key || result.filepath)" @click="lookupSelect(result.key || result.filepath)">
+            <app-notice v-if="lookupWorkbook && !lookupFiltersVisible && lookupPreparationError" class="cloudWarning" tone="error">{{ lookupPreparationError }}</app-notice>
+            <p v-if="lookupWorkbook && !lookupSessionAllowed" class="lookupEmpty">This workbook is unavailable to the selected account or language.</p>
+            <p v-else-if="lookupWorkbook && !lookupGroupReady" class="lookupEmpty">Choose a reference group in Lookup filters. Dictionary results are still available.</p>
+            <p v-else-if="lookupWorkbook && lookupMissingReferenceCount && !lookupPreparing" class="lookupEmpty">{{ lookupPreparationAvailable ? 'Select Prepare in Lookup filters to search this group.' : 'Connect to prepare this group.' }}</p>
+            <p v-else-if="lookupScanning" class="lookupEmpty" role="status">Indexing the selected workbook…</p>
+            <button v-for="result in lookupVisibleResults" :key="result.key || result.filepath" type="button" class="lookupResult" :class="{ active: result.active }" :aria-pressed="result.active" @click="lookupSelect(result.key || result.filepath)">
+              <small v-if="result.count > 1" class="lookupPairCount">{{ result.count }} matches</small>
               <strong><template v-for="(part, pi) in result.filepathParts" :key="pi"><mark v-if="part.matched" class="lookupQueryMatch">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></strong>
               <small v-if="result.groupLabel">{{ result.mode === 'clienttext' ? 'ClientText' : 'StatDescription' }} · {{ result.groupLabel }}</small>
+              <small v-else-if="result.mode === 'dictionary'">Dictionary · {{ result.language }}</small>
               <span v-if="result.metadataParts?.length" class="lookupResultStats"><template v-for="(part, pi) in result.metadataParts" :key="pi"><mark v-if="part.matched" class="lookupQueryMatch">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
               <span v-if="result.statsParts.length" class="lookupResultStats">{{ result.mode === 'clienttext' ? 'Metadata' : 'Stat' }}: <template v-for="(part, pi) in result.statsParts" :key="pi"><mark v-if="part.matched" class="lookupQueryMatch">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
               <span class="lookupResultEnglish" lang="en"><template v-for="(part, pi) in result.englishParts" :key="pi"><mark v-if="part.matched" class="lookupQueryMatch">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template><template v-if="!result.englishPreview">(No English text)</template></span>
-              <span :lang="lookupReferenceBcp47"><template v-for="(part, pi) in result.translationParts" :key="pi"><mark v-if="part.matched" class="lookupQueryMatch">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template><template v-if="!result.translationPreview">(No translation)</template></span>
+              <span :lang="result.mode === 'dictionary' ? translationEditorBcp47 : lookupReferenceBcp47"><template v-for="(part, pi) in result.translationParts" :key="pi"><mark v-if="part.matched" class="lookupQueryMatch">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template><template v-if="!result.translationPreview">(No translation)</template></span>
             </button>
-            <p v-if="!lookupHasAppliedQuery" class="lookupEmpty">Enter a query to search reference files.</p>
-            <p v-else-if="!lookupResultCount" class="lookupEmpty">No reference files match. Try another search or language.</p>
+            <p v-if="!lookupHasAppliedQuery" class="lookupEmpty">{{ lookupWorkbook ? 'Search the selected group and Dictionary.' : 'Enter a query to search reference files.' }}</p>
+            <p v-else-if="!lookupResultCount && !lookupScanning && !lookupPreparing && lookupGroupReady && !lookupMissingReferenceCount" class="lookupEmpty">No reference files match. Try another search or language.</p>
           </div>
           <section class="lookupReference" ref="lookupReference" tabindex="0" aria-label="Selected reference">
             <template v-if="lookupSelectedReference">
+              <div v-if="lookupSelectedPair" class="lookupRecordPicker">
+                <label for="editorLookupRecord">Choose a match ({{ lookupSelectedPair.count }})</label>
+                <template v-if="lookupSelectedPair.pages > 1">
+                  <button type="button" :disabled="lookupSelectedPair.page <= 1" @click="lookupRecordPage = lookupSelectedPair.page - 1" aria-label="Previous matching records">‹</button>
+                  <span>{{ lookupSelectedPair.page }} / {{ lookupSelectedPair.pages }}</span>
+                  <button type="button" :disabled="lookupSelectedPair.page >= lookupSelectedPair.pages" @click="lookupRecordPage = lookupSelectedPair.page + 1" aria-label="Next matching records">›</button>
+                </template>
+                <select id="editorLookupRecord" :value="lookupSelectedKey" @change="lookupSelect($event.target.value, true)">
+                  <option v-if="!lookupSelectedPair.items.some(item => item.key === lookupSelectedKey)" disabled :value="lookupSelectedKey">Choose a record on this page</option>
+                  <option v-for="item in lookupSelectedPair.items" :key="item.key" :value="item.key">{{ item.label }}</option>
+                </select>
+              </div>
               <header><h3>{{ lookupSelectedReference.filepath }}</h3><p v-if="lookupSelectedReference.isDNT">Do not translate</p><details v-if="lookupSelectedReference.stats.length"><summary>Stat identifiers</summary><pre class="lookupStats">{{ lookupSelectedReference.stats.join('\n') }}</pre></details></header>
               <ct-context :host="$props.controller" :items="lookupSelectedReference.referenceMetadata || []"></ct-context>
               <section v-if="lookupSelectedReference.developerNotes" class="lookupReferenceBlock"><div class="lookupTextLabel"><span>Developer notes</span><button type="button" @click="lookupCopyText(lookupSelectedReference.developerNotes, 'developer notes')" aria-label="Copy developer notes">Copy</button></div><pre class="lookupText">{{ lookupSelectedReference.developerNotes }}</pre></section>
               <article v-for="block in lookupSelectedReference.blocks" :key="block.index" class="lookupReferenceBlock">
-                <h4>{{ block.label || ('Block ' + (block.index + 1)) }}<span v-if="block.form"> · {{ block.form }}</span><span v-if="block.isTable"> · Table (@ separates columns)</span></h4>
+                <h4 class="lookupTextLabel"><span>{{ block.label || ('Block ' + (block.index + 1)) }}<span v-if="block.form"> · {{ block.form }}</span><span v-if="block.isTable"> · Table (@ separates columns)</span></span>
+                  <button v-if="lookupWorkbook && lookupSelectedReference.mode === 'clienttext'" type="button" @click="lookupCompareVersion($event)">Compare version</button>
+                </h4>
                 <div class="lookupTextPair">
                   <section><div class="lookupTextLabel"><span>English</span><button type="button" :disabled="!block.english" :aria-label="'Copy English text, ' + (block.label || ('Block ' + (block.index + 1)))" @click="lookupCopyText(block.english, 'English text')">Copy</button></div><pre class="lookupText" lang="en">{{ block.english || '(No English text)' }}</pre></section>
-                  <section><div class="lookupTextLabel"><span>{{ lookupActiveLanguage }}</span><button type="button" :disabled="!block.translation" :aria-label="'Copy ' + lookupActiveLanguage + ' text, ' + (block.label || ('Block ' + (block.index + 1)))" @click="lookupCopyText(block.translation, lookupActiveLanguage + ' text')">Copy</button></div><pre class="lookupText" :lang="lookupReferenceBcp47">{{ block.translation || '(No translation)' }}</pre></section>
+                  <section><div class="lookupTextLabel"><span>{{ lookupSelectedReference.lang }}</span><button type="button" :disabled="!block.translation" :aria-label="'Copy ' + lookupSelectedReference.lang + ' text, ' + (block.label || ('Block ' + (block.index + 1)))" @click="lookupCopyText(block.translation, lookupSelectedReference.lang + ' text')">Copy</button></div><pre class="lookupText" :lang="lookupSelectedReference.mode === 'dictionary' ? translationEditorBcp47 : lookupReferenceBcp47">{{ block.translation || '(No translation)' }}</pre></section>
                 </div>
               </article>
               <p v-if="!lookupSelectedReference.blocks.length" class="lookupEmpty">This file has no text blocks.</p>
@@ -960,6 +991,7 @@
         <span v-if="controller.mtl" class="ctMtlButtonTarget"><span ref="mtlTarget" class="fieldMtlTarget" v-tooltip="controller.mtlBusy ? (controller.mtlProgress?.phase==='cancelling' ? 'Stopping translation' : 'Stop translation') : controller.mtlHint" :tabindex="controller.mtlBusy || controller.mtlDisabled ? 0 : -1" :aria-label="controller.mtlBusy || controller.mtlDisabled ? (controller.mtlBusy ? (controller.mtlProgress?.phase==='cancelling' ? 'Stopping translation' : 'Stop translation') : controller.mtlHint) : undefined"><button ref="mtlButton" type="button" class="ctMtlButton" :disabled="controller.mtlBusy ? !controller.mtlProgress?.canCancel : controller.mtlDisabled" @pointerdown.prevent @click="generateMtl($event)" :aria-busy="controller.mtlBusy" :aria-label="controller.mtlBusy ? (controller.mtlProgress?.phase==='cancelling' ? 'Stopping translation' : 'Stop translation') : controller.mtlHint" :aria-keyshortcuts="controller.mtlBusy ? undefined : controller.mtlShortcut" v-tooltip="controller.mtlBusy ? (controller.mtlProgress?.phase==='cancelling' ? 'Stopping translation' : 'Stop translation') : controller.mtlHint"><span v-if="controller.mtlBusy" class="ctAudioSpinner" aria-hidden="true"></span><svg v-else aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h12M9 3v2M12 5c-1 5-4 8-9 11M5 8c1.5 3 4 5.5 7 7M13 21l5-12 5 12M15 17h6"/></svg></button></span><button v-if="controller.mtlSettings" type="button" class="ctMtlSettingsButton" v-tooltip="'Model settings · Admin'" aria-label="Model settings · Admin" :aria-expanded="!!controller.mtlSettingsState" @click="controller.toggleMtlSettings()">⚙</button><button v-if="controller.mtlDebug" type="button" class="ctMtlDebugButton" v-tooltip="'MTL request details · Admin'" aria-label="MTL request details · Admin" @click="controller.debugMtl($event)">ⓘ</button></span>
         <span v-if="controller.side==='translation' && (controller.formatting || controller.english)" class="fieldToolbarSeparator" role="separator" aria-orientation="vertical"></span>
         <button type="button" class="fieldDiffButton" :class="{active:controller.open}" @click="if(controller.open && controller.side==='translation')controller.closeMenu();controller.toggle()" :disabled="controller.disabled" :aria-expanded="controller.open" :aria-label="controller.side === 'source' ? 'Compare English source' : 'Compare translation'" v-tooltip="controller.side === 'source' ? 'Compare an earlier English source with this version' : 'Compare a revision with the current draft'"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.6 7.4M3 4v7h7M12 7v5l3 2"/></svg></button>
+        <button v-if="controller.compareVersion" type="button" class="ctCompareVersion" aria-label="Compare workbook versions" v-tooltip="'Compare this field across workbook versions'" :disabled="controller.disabled" @click="controller.compareVersion($event)"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 3h6v18H4zM14 3h6v18h-6zM7 8v4M5 10h4M16 10h2"/></svg></button>
         <span v-if="controller.side==='source'" class="fieldToolbarSeparator" role="separator" aria-orientation="vertical"></span>
         <template v-if="controller.side==='source'">${fieldHistoryOptionsButton}</template>
       </div></div></div>
@@ -971,7 +1003,8 @@
       <section v-if="controller.menuOpen" class="fieldHistoryMenu" aria-label="Revision history and comparison options">
         <div class="fieldHistoryOptions"><label><input type="checkbox" :checked="controller.whitespace" @change="controller.options('whitespace',$event.target.checked)"> Show whitespace</label><label><input type="checkbox" :checked="controller.characters" @change="controller.options('characters',$event.target.checked)"> Character differences</label><button type="button" @click="closeMenu()" aria-label="Close revision menu">Close</button></div>
         <app-notice v-if="controller.error" class="ctHistoryError" tone="error">{{ controller.error }}</app-notice>
-        <button v-if="controller.moreVersions" type="button" @click="controller.olderVersions()" :disabled="controller.busy">{{ controller.busy ? 'Preparing earlier original…' : 'Load earlier version' }}</button>
+        <button v-if="controller.moreVersions" type="button" @click="controller.olderVersions()" :disabled="controller.busy">{{ controller.busy ? 'Preparing earlier original…' : controller.needsPrepare ? 'Prepare earlier workbook' : 'Load earlier version' }}</button>
+        <button v-if="controller.needsPrepare && controller.busy" type="button" @click="controller.cancelPreparation()">Cancel</button>
         <button v-if="controller.moreHistory" type="button" @click="controller.olderHistory()" :disabled="controller.busy">Load older history</button>
         <p>{{ controller.restoreLabel || 'Restoring creates a saved revision of the whole record.' }}</p>
         <div class="fieldHistoryEntries"><article v-for="entry in controller.entries" :key="entry.key" class="ctHistoryEvent"><p>{{ controller.label(entry) }}</p><small>{{ entry.action }}</small><details v-for="(change,fieldId) in entry.intentChanges" :key="fieldId" v-show="change.previousValue !== undefined"><summary>Previous editor translation · {{ change.label }}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto">{{ change.previousValue }}</pre></details><details v-if="entry.syncRecoveryText"><summary>Shared command recovery · {{ entry.syncRecovery.resolution }}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto">{{ entry.syncRecoveryText }}</pre></details><div class="ctHistoryActions"><template v-for="part in ['before','after']" :key="part"><span v-if="!entry[part].available" class="fieldDiffUnavailable">{{ part }} revision unavailable</span><button type="button" @click="controller.details(entry,part)" :disabled="!entry[part].available">Details {{ part }}</button><button type="button" @click="controller.restore(entry,part)" :disabled="controller.restoreDisabled || controller.disabled || !entry[part].available">Restore {{ part }}</button></template></div></article><p v-if="!controller.entries.length">No saved history for this record.</p></div>

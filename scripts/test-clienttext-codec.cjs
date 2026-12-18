@@ -916,7 +916,11 @@ test('unsafe layouts, duplicate IDs, editable formulas and XML entities are bloc
         [original.replace('</row>', cell('I1', 'Tags') + cell('J1', 'Tags') + '</row>'), /Duplicate metadata/],
         [original.replace('<?xml version="1.0" encoding="UTF-8"?>', '<!DOCTYPE worksheet [<!ENTITY x "unsafe">]>'), /entities/],
     ];
-    for (const [normal, pattern] of cases) await assert.rejects(Codec.parseWorkbook(await workbook({ normal }), { filename: 'French.xlsx' }), pattern);
+    for (const [normal, pattern] of cases) {
+        const source = await workbook({ normal });
+        await assert.rejects(Codec.parseWorkbook(source, { filename: 'French.xlsx' }), pattern);
+        await assert.rejects(Codec.parseReference(source, { filename: 'French.xlsx', onBatch: assert.fail }), pattern);
+    }
     const malformed = sheet([row(1, [cell('A1', 'ID'), cell('C1', 'Text'), cell('D1', 'MS'), cell('E1', 'NS')]), row(2, [cell('A2', 'a'), cell('C2', 'a')])]);
     await assert.rejects(Codec.parseWorkbook(await workbook({ normal: malformed }), { filename: 'French.xlsx' }), /Unsupported gender-form/);
 });
@@ -933,6 +937,8 @@ test('shared rich strings, namespace prefixes and noneditable formulas survive t
     ]).replace(/<(\/?)(worksheet|sheetData|row|c|is|t|v|f|extLst|ext)(?=[\s>])/g, '<$1s:$2').replace(`xmlns="${NS}"`, `xmlns:s="${NS}"`);
     const bytes = await workbook({ normal, replace: { 'xl/sharedStrings.xml': `<sst xmlns="${NS}"><si><r><t xml:space="preserve">Rich </t></r><r><rPr><b/></rPr><t>source</t></r></si><si><t xml:space="preserve">Original &#13;&amp;#13;</t></si></sst>` } });
     const parsed = await Codec.parseWorkbook(bytes, { filename: 'French.xlsx' }), unit = get(parsed, 'rich'), f = field(unit, 'Name');
+    const streamed = [], reference = await Codec.parseReference(bytes, { filename: 'French.xlsx', onBatch: batch => streamed.push(...batch) });
+    assert.deepEqual({ ...reference, units: streamed }, { ...parsed, unitCount: parsed.units.length });
     assert.equal(f.source, 'Rich source'); assert.equal(f.target, 'Original \r&#13;'); assert.equal(unit.metadata.Character, '2');
     const output = await Codec.exportWorkbook(bytes, parsed, { [unit.id]: { values: { [f.id]: 'New' } } });
     const z = await JSZip.loadAsync(output), raw = await z.file('xl/worksheets/sheet1.xml').async('string');
@@ -944,6 +950,74 @@ test('signed package edits and traversal entries are blocked', async () => {
     const bytes = await workbook({ replace: { '_xmlsignatures/sig1.xml': '<Signature/>' } }), parsed = await Codec.parseWorkbook(bytes, { filename: 'French.xlsx' }), unit = get(parsed, 'complete'), f = field(unit, 'Name');
     await assert.rejects(Codec.exportWorkbook(bytes, parsed, { [unit.id]: { values: { [f.id]: 'Changed' } } }), /signature/);
     await assert.rejects(Codec.parseWorkbook(await workbook({ replace: { '../escape.xml': '<bad/>' } }), { filename: 'French.xlsx' }), /unsafe ZIP path/);
+});
+test('preparing a reference preserves parser, style, row, field and game identity across XML windows', async () => {
+    const items = Array.from({ length: 600 }, (_, i) => '<si><t>' + i + ' ' + 'Thai ไทย &amp; '.repeat(20) + '</t></si>');
+    items.push('<si><r><rPr><i/></rPr><t>Translation</t></r></si>');
+    const header = row(1, [cell('A1', 'ID'), cell('B1', 'Name'), cell('C1', 'Translation'), '<c r="D1" t="s"><v>600</v></c>']);
+    const rows = Array.from({ length: 600 }, (_, i) => row(i + 2, [
+        cell('A' + (i + 2), i === 599 ? 'Metadata/Characters/Str/StrFour' : 'id' + i),
+        '<c r="B' + (i + 2) + '" t="s"><v>' + i + '</v></c>', cell('C' + (i + 2), 'ไทย', i % 4), cell('D' + (i + 2), 'metadata')]));
+    const normal = sheet([rows[0], header, '<!-- </sheetData> -->', ...rows.slice(1)]);
+    const source = await workbook({ normal, replace: {
+        'xl/sharedStrings.xml': '<sst xmlns="' + NS + '">' + items.join('') + '</sst>',
+        'xl/workbook.xml': '<workbook xmlns="' + NS + '"><sheets><sheet name="Characters" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    } });
+    const options = { game: 'poe2', filename: 'Thai.xlsx', language: 'Thai' };
+    const parsed = await Codec.parseWorkbook(source, options), units = [], batches = [];
+    const result = await Codec.parseReference(new Blob([source]), { ...options, expectedHash: parsed.artifactHash,
+        onBatch: batch => { batches.push(batch.length); units.push(...batch); } });
+    assert.equal(result.units, undefined);
+    assert.equal(result.game, 'poe2');
+    assert.equal(result.unitCount, 600);
+    assert.ok(batches.length > 1 && Math.max(...batches) <= 128);
+    assert.deepEqual({ ...result, units }, { ...parsed, unitCount: 600 });
+    await assert.rejects(Codec.parseReference(source, { ...options, game: 'poe1', onBatch() {} }), { code: 'CLIENTTEXT_GAME_MISMATCH' });
+    await assert.rejects(Codec.parseReference(source, { ...options, expectedHash: '0'.repeat(64), onBatch: assert.fail }), { code: 'CLIENTTEXT_REFERENCE_HASH' });
+    const oversize = await workbook({ replace: { 'xl/sharedStrings.xml': '<sst><si><t>' + 'x'.repeat(65537) + '</t></si></sst>' } });
+    await assert.rejects(Codec.parseReference(oversize, { onBatch: assert.fail }), { code: 'CLIENTTEXT_REFERENCE_LIMIT' });
+});
+test('reference worker waits for each storage write, stops on cancellation or failure and permits retry', async t => {
+    const source = await workbook({ normal: sheet([row(1, [cell('A1', 'ID'), cell('B1', 'Name'), cell('C1', 'Translation')]),
+        ...Array.from({ length: 260 }, (_, i) => row(i + 2, [cell('A' + (i + 2), 'id' + i), cell('B' + (i + 2), 'English')]))]) });
+    class LoopbackWorker {
+        constructor() {
+            const self = this.self = { ClientTextState: State, ClientTextTransport: Transport, ClientTextCodec: Codec,
+                postMessage: message => queueMicrotask(() => this.onmessage({ data: structuredClone(message) })) };
+            this.context = createContext({ self, importScripts() {}, Uint8Array, Promise, Set, Map });
+            runInContext(readFileSync(require.resolve('../public/clientTextWorker.js'), 'utf8'), this.context);
+        }
+        postMessage(message) { this.self.onmessage({ data: structuredClone(message) }); }
+        terminate() {}
+    }
+    const client = WorkerClient.create({ Worker: LoopbackWorker });
+    t.after(() => client.dispose());
+    const context = client.worker.context;
+    const controller = new AbortController();
+    let writes = 0;
+    await assert.rejects(client.parseReference(source, { signal: controller.signal, onBatch() {
+        writes++; controller.abort();
+    } }), { name: 'AbortError' });
+    await runInContext('queue', context);
+    assert.equal(writes, 1);
+    assert.equal(runInContext('pendingWrites.size + cancelled.size', context), 0);
+    await assert.rejects(client.parseReference(source, { onBatch() { throw new Error('Write failed'); } }), /Write failed/);
+    await runInContext('queue', context);
+    assert.equal(runInContext('pendingWrites.size + cancelled.size', context), 0);
+    let writing = false, count = 0;
+    const parsed = await client.parseReference(new Blob([source]), { parserVersion: 'clienttext-v1', async onBatch(batch) {
+        assert.equal(writing, false);
+        writing = true;
+        await new Promise(resolve => setTimeout(resolve, 5));
+        count += batch.length;
+        writing = false;
+    } });
+    assert.equal(writing, false);
+    assert.equal(count, 262);
+    assert.equal(parsed.unitCount, count);
+    assert.equal(parsed.units, undefined);
+    assert.equal(parsed.parserVersion, 'clienttext-v1');
+    assert.equal(client.pending.size, 0);
 });
 test('worker client forwards scoped progress and rejects/ignores cancelled responses', async () => {
     class FakeWorker {

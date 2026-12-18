@@ -1,0 +1,56 @@
+.ctVersionDialog {
+    width: min(780px, calc(100vw - 48px));
+    max-height: min(820px, calc(100dvh - 52px));
+    box-sizing: border-box;
+    padding: 0;
+    border: 1px solid var(--ui-border);
+    border-radius: 10px;
+    color: var(--color-font);
+    background: var(--color-element);
+    box-shadow: var(--ui-shadow);
+    font-size: calc(14px * var(--density));
+    text-align: left;
+}
+.ctVersionDialog[open] {display:flex;flex-direction:column;}
+.ctVersionDialog::backdrop {background:rgba(10,18,33,.5);}
+.ctVersionDialog > header, .ctVersionDialog > footer, .ctVersionInputs, .ctVersionFeedback {
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+}
+.ctVersionDialog > header {padding:16px 20px;flex-wrap:nowrap;justify-content:space-between;align-items:flex-start;}
+.ctVersionDialog :is(h2,h3,p,pre) {padding:0;margin:0;text-align:left;overflow-wrap:anywhere;}
+.ctVersionDialog h2 {font-size:1.25em;line-height:1.4;}
+.ctVersionDialog :is(p,small),.ctVersionFeedback {color:var(--ui-muted);font-weight:normal;}
+.ctVersionDialog header p {margin-top:5px;max-height:4.5em;overflow:auto;line-height:1.5;}
+.ctVersionDialog :is(select,button) {
+    min-height:32px;font:inherit;color:inherit;background:var(--color-element);
+    border:1px solid var(--ui-border);border-radius:5px;padding:5px 10px;margin:0;
+}
+.ctVersionDialog button {cursor:pointer;}
+.ctVersionDialog button:not(:disabled):hover {border-color:var(--ui-accent);}
+.ctVersionDialog button.ctVersionClose {flex:none;font-size:22px;padding:0;width:32px;line-height:1;}
+.ctVersionDialog :is(button,select,.ctVersionBody):focus-visible {outline:2px solid var(--ui-accent);outline-offset:1px;}
+.ctVersionControls, .ctVersionDialog > footer {
+    padding:14px 20px;border-top:1px solid var(--ui-border);background:var(--color-element-alt);
+}
+.ctVersionControls {border-bottom:1px solid var(--ui-border);}
+.ctVersionControls > label {display:block;margin-bottom:7px;font-weight:600;}
+.ctVersionInputs select {flex:1 1 300px;min-width:0;width:100%;text-overflow:ellipsis;}
+.ctVersionSwitch {display:flex;}
+.ctVersionSwitch button:first-child {border-radius:5px 0 0 5px;}
+.ctVersionSwitch button:last-child {border-radius:0 5px 5px 0;margin-left:-1px;}
+.ctVersionDialog button[aria-pressed="true"],.ctVersionDialog button.btnPrimary {
+    color:var(--ui-on-accent);background:var(--ui-accent);border-color:var(--ui-accent);position:relative;
+}
+.ctVersionFeedback:not(:empty) {margin-top:10px;gap:6px 12px;}
+.ctVersionFeedback .ctVersionError {color:var(--ui-error);}
+.ctVersionBody {overflow:auto;padding:18px 20px;line-height:1.6;}
+.ctVersionBody section + section {margin-top:20px;}
+.ctVersionBody h3 {display:flex;justify-content:space-between;align-items:center;font-size:1em;}
+.ctVersionBody pre {
+    white-space:pre-wrap;word-break:normal;tab-size:4;font:inherit;font-size:1.08em;
+    padding:10px 12px;border:1px solid var(--ui-border);border-radius:5px;margin:5px 0;
+}
+.ctVersionBody .addition {background:color-mix(in srgb,var(--ui-saved) 16%,transparent);color:var(--ui-saved);text-decoration:underline;}
+.ctVersionBody .removal {background:color-mix(in srgb,var(--ui-error) 14%,transparent);color:var(--ui-error);text-decoration:line-through;}
+.ctVersionDialog > footer {gap:20px;}
+.ctVersionDialog > footer label {display:inline-flex;align-items:center;gap:5px;cursor:pointer;}

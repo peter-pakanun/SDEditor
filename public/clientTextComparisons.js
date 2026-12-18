@@ -11,14 +11,14 @@
     const snapshot = unit => ({ unit: copy(unit), values: root.ClientTextState.valuesFor(unit), reviewed: {}, available: true });
     const stale = () => Object.assign(new Error('Comparison context changed.'), { stale: true, name: 'AbortError' });
     const mixin = {
-        data() { return { ctFieldComparisons: {}, ctComparisonVersions: raw([]), ctComparisonBusy: false,
+        data() { return { ctFieldComparisons: {}, ctComparisonVersions: raw([]), ctComparisonBusy: false, ctComparisonNeedsPrepare: false,
             ctComparisonError: '', ctComparisonMore: true, ctComparisonMenuKey: '', ctComparisonDetailsKey: '', ctStyleSelection: null }; },
         methods: {
             ctResetComparisons() {
                 this._ctComparisonAbort?.abort(); this._ctComparisonAbort = null; this._ctComparisonRun = {}; this._ctComparisonPending = null;
                 this._ctComparisonAncestors = new Set(); this._ctComparisonCursor = undefined; this._ctComparisonCandidate = null; this._ctToolbarSelection = null;
                 this.ctClearFormattingSelection();
-                this.ctFieldComparisons = {}; this.ctComparisonVersions = raw([]); this.ctComparisonBusy = false;
+                this.ctFieldComparisons = {}; this.ctComparisonVersions = raw([]); this.ctComparisonBusy = false; this.ctComparisonNeedsPrepare = false;
                 this.ctComparisonError = ''; this.ctComparisonMore = true; this.ctComparisonMenuKey = ''; this.ctComparisonDetailsKey = '';
             },
             ctComparisonState(field, side) { return this.ctFieldComparisons[key(side, field)] || { open: false, reference: '', manual: false }; },
@@ -72,11 +72,11 @@
                 if (!force && !provenance && !this.ctCurrentUnit?.fields.some(field => this.ctFieldStatus(field).outdated)) return false;
                 return this.ctLoadOlderComparisonVersion();
             },
-            async ctLoadOlderComparisonVersion() {
+            async ctLoadOlderComparisonVersion(prepare = false) {
                 if (this._ctComparisonPending) return this._ctComparisonPending;
                 if (!this.ctCurrentUnit || !this.ctComparisonMore) return false;
                 const ctx = this.ctContext(), unit = this.ctCurrentUnit, client = this._cloud, store = this.ctStorage(ctx.scope),
-                    run = this._ctComparisonRun ||= {}, abort = this._ctComparisonAbort ||= new AbortController(), signal = abort.signal,workKey=JSON.stringify([ctx.scope.groupId,ctx.epoch,unit.id]),
+                    run = this._ctComparisonRun ||= {}, abort = this._ctComparisonAbort ||= new AbortController(), signal = abort.signal,
                     current = () => this._ctComparisonRun === run && this.ctCurrent(ctx) && this.ctCurrentUnit === unit && this._cloud === client && !signal.aborted,
                     check = () => { if (!current()) throw stale(); };
                 const work = (async () => {
@@ -124,16 +124,26 @@
                             throw new Error('The earlier workbook does not match this game, branch and language.');
                         const scope = candidate.scope || { ...ctx.scope, versionId: version.id, groupId: group.id };
                         this._ctComparisonCandidate=candidate;
-                        let metadata = await store.getMetadata(scope); check();
+                        const metadata = await store.getMetadata(scope); check();
                         if (metadata?.state !== 'ready') {
                             if (this.ctOfflineTest || !this.managedOnlineAvailable || !client?.request) throw new Error('The earlier original workbook is unavailable offline.');
+                            // Automatic Outdated comparisons can reuse a verified
+                            // original, but may never initiate a workbook download.
+                            this.ctComparisonNeedsPrepare = true;
+                            if (!prepare) return false;
                             await this.ctRequireTrustedProtocol(signal); check();
-                            const result = await client.request('/v1/content-groups/' + encodeURIComponent(group.id), { signal }); check();
-                            if (result.group?.id !== group.id || result.group.versionId !== version.id || result.group.language !== ctx.scope.language || result.group.contentMode !== 'clienttext')
-                                throw new Error('The earlier content group changed scope.');
-                            this.setBrowserWork?.('clienttext-compare',{key:workKey,label:'Preparing earlier workbook',active:true});
-                            metadata = await this.ctCacheGroup(version, result.group, scope, { signal, current,comparison:true }); check();
+                            const controller = this._ctHistoryPrepareAbort = new AbortController();
+                            const cancel = () => controller.abort();
+                            signal.addEventListener('abort', cancel, {once:true});
+                            try {
+                                await this.ctPrepareLookupGroup({version,group,scope,signal:controller.signal,current});
+                                check();
+                            } finally {
+                                signal.removeEventListener('abort',cancel);
+                                if(this._ctHistoryPrepareAbort===controller)this._ctHistoryPrepareAbort=null;
+                            }
                         }
+                        this.ctComparisonNeedsPrepare = false;
                         const original = await store.getUnit(scope, unit.id); check();
                         const originalSnapshot = original ? snapshot(original) : { unit: { ...copy(unit), fields: [], developerNotes: [] }, values: {}, reviewed: {}, available: true, absent: true };
                         const item = { key: 'version:' + group.id, version: copy(version), group: copy(group), scope: copy(scope), snapshot: originalSnapshot, localTest: this.ctOfflineTest,
@@ -158,8 +168,8 @@
                             }catch(error){check();item.historyError=error.message;}
                         }
                         this.ctComparisonError = item.historyError || ''; this.ctAutoOpenComparisons(); return true;
-                    } catch (error) { if (current() && !error.stale) this.ctComparisonError = error.message; return false; }
-                    finally { this.setBrowserWork?.('clienttext-compare',{key:workKey,active:false});if (current()) { this.ctComparisonBusy = false;this.ctAutoOpenComparisons(); } }
+                    } catch (error) { if (current() && !error.stale && error.name!=='AbortError') this.ctComparisonError = error.message; return false; }
+                    finally { if (current()) { this.ctComparisonBusy = false;this.ctAutoOpenComparisons(); } }
                 })();
                 this._ctComparisonPending = work;
                 try { return await work; } finally { if (this._ctComparisonPending === work) this._ctComparisonPending = null; }
@@ -289,6 +299,9 @@
                 const host = this, ctx = this.ctContext(), unit = this.ctCurrentUnit, identity = key(side, field), valid = () => host.ctCurrent(ctx) && host.ctCurrentUnit === unit && unit.fields.includes(field);
                 return {
                     get open() { return host.ctComparisonState(field, side).open; }, get side() { return side; },
+                    compareVersion: typeof host.ctOpenVersionCompare==='function' && ids.length===1
+                        ? event => valid() && host.ctOpenVersionCompare({unit,field,editor:true,
+                            value:host.ctValues[field.id],scope:ctx.scope,language:ctx.scope.language},event) : null,
                     get disabled() { return host.ctBusy || !valid(); }, get formatting() { return field.kind !== 'gender'; },
                     get restoreDisabled() { return this.disabled || !!host.ctHistoryRestoreBlocked?.(unit); },
                     get mtl() { return !!host.ctMtlVisible && side==='translation' && !!root.ClientTextMtlState?.eligible(field); },
@@ -328,7 +341,9 @@
                     menu: () => { if (valid()) { host.ctComparisonMenuKey = host.ctComparisonMenuKey === identity ? '' : identity; host.ctComparisonDetailsKey = ''; } },
                     closeMenu: () => { if (valid()) host.ctComparisonMenuKey = ''; },
                     options: (name, value) => { if (valid()) host[name === 'characters' ? 'ctHistoryCharacters' : 'ctHistoryWhitespace'] = value; },
-                    olderVersions: () => valid() && host.ctLoadOlderComparisonVersion(), olderHistory: () => valid() && host.ctLoadComparisonHistory(),
+                    get needsPrepare() { return host.ctComparisonNeedsPrepare; },
+                    cancelPreparation: () => valid() && host._ctHistoryPrepareAbort?.abort(),
+                    olderVersions: () => valid() && host.ctLoadOlderComparisonVersion(host.ctComparisonNeedsPrepare), olderHistory: () => valid() && host.ctLoadComparisonHistory(),
                     details: (entry, part) => { if (valid()) host.ctComparisonDetailsKey = entry.key + ':' + part; },
                     restore: (entry, part) => valid() && !host.ctHistoryRestoreBlocked?.(unit) && host.ctRestoreHistory(entry, part)
                 };

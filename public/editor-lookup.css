@@ -6,6 +6,12 @@
 .editorLookupPanel .lookupControls { flex: none; padding: 8px 10px 0; border: 0; }
 .lookupSearch { min-height: 36px; gap: 4px; padding-left: 8px; }
 .lookupSearch #editorLookupSearch { font-size: 12px; }
+.lookupSearch .lookupRecent { flex: none; width: 70px; min-width: 0; padding: 4px; font-size: 11px; color: var(--color-font); }
+.lookupResult .lookupPairCount { float: right; margin: 0 0 4px 6px; padding: 2px 6px; border-radius: 4px; background: var(--ui-accent-soft); font-size: 11px; }
+.lookupRecordPicker { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--ui-muted); font-size: 11px; margin-bottom: 8px; }
+.lookupRecordPicker label { flex: 1; }
+.lookupRecordPicker button { min-width: 26px; padding: 1px 6px; font-size: 15px; }
+.lookupRecordPicker select { width: 100%; min-width: 0; padding: 4px; text-overflow: ellipsis; color: var(--color-font); font-size: 12px; }
 .lookupFilters { box-sizing: border-box; flex: none; min-height: 0; max-height: min(230px, 38%, max(36px, calc(100% - 160px))); padding: 0 10px 8px; }
 .lookupPagination.sidePagination { box-sizing: border-box; flex: none; margin: 0; padding: 2px 10px; min-height: 28px; font-size: 11px; border-bottom: 1px solid var(--ui-border); }
 .lookupPagination > .lookupRange { flex: none; white-space: nowrap; }
