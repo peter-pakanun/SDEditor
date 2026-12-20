@@ -1740,8 +1740,7 @@
       </template>
     </dialog>
     <dialog v-if="ctVersionView" ref="ctVersionDialog" class="ctVersionDialog" aria-labelledby="ctVersionTitle"
-        data-inline-focus-surface @cancel.prevent="ctCloseVersionCompare()" @keydown.stop
-        @keydown.ctrl.s.prevent @keydown.meta.s.prevent @click.stop>
+        data-inline-focus-surface @cancel.prevent="ctCloseVersionCompare()" @keydown.stop="ctPreventDialogSave" @click.stop>
       <header>
         <div><h2 id="ctVersionTitle">Compare versions</h2>
           <p>{{ ctVersionView.sheet }} · {{ ctVersionView.recordId }} · {{ ctVersionView.fieldLabel }}</p>

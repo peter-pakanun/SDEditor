@@ -449,7 +449,7 @@
                     diagnosticScanResultsPageSize:'ctScanResultsPageSize',hasDiagnosticScanSelection:'ctHasScanSelection',diagnosticScanPercent:'ctScanPercent',
                     diagnosticScanResultFiles:'ctScanResultFiles',diagnosticScanResultPageCount:'ctScanResultPageCount',diagnosticScanResultRangeLabel:'ctScanResultRangeLabel',
                     diagnosticScanVisibleResults:'ctScanVisibleResults',diagnosticScanIssueCounts:'ctScanIssueCounts',openDiagnosticScanDialog:'ctOpenScanDialog',
-                    closeDiagnosticScanDialog:'ctCloseScanDialog',diagnosticScanDialogClosed:'ctScanDialogClosed',diagnosticScanDialogKeydown:'ctScanDialogKeydown',
+                    closeDiagnosticScanDialog:'ctCloseScanDialog',diagnosticScanDialogClosed:'ctScanDialogClosed',diagnosticScanDialogKeydown:'ctPreventDialogSave',
                     startDiagnosticScan:'ctStartScan',stopDiagnosticScan:'ctStopScan',scanAllDiagnostics:'ctScan',openDiagnosticResult:'ctOpenDiagnosticResult',
                     diagnosticScanIssueLocation:'ctScanIssueLocation',diagnosticScanUnitLabel:'ctScanUnitLabel'};
                 this._ctDiagnosticScanController=raw(new Proxy({}, {
@@ -1203,7 +1203,7 @@
                 this._ctScanReturnFocus=null;this._ctScanReturnScope=null;
                 if(element?.isConnected && this.ctActive && scopeKey===this.ctScanScopeKey && this.ctSelection===unitId)element.focus({preventScroll:true});
             },
-            ctScanDialogKeydown(event) {if((event.ctrlKey || event.metaKey) && event.code==='KeyS')event.preventDefault();},
+            ctPreventDialogSave(event) {if((event.ctrlKey || event.metaKey) && !event.altKey && root.EditorSession.shortcutKey(event)==='s')event.preventDefault();},
             ctStartScan() {if(!this.ctHasScanSelection || this.ctScanRunning)return;return this.ctScan();},
             async ctShowVersionChooser() {
                 if(!this.ctActive || this.ctBusy)return false;
@@ -2830,24 +2830,25 @@
                     return;
                 }
                 if(event.isComposing || event.keyCode===229 || event.defaultPrevented || event.altKey || event.shiftKey)return;
+                const save=(event.ctrlKey || event.metaKey) && root.EditorSession.shortcutKey(event)==='s';
+                const editorShortcut=save || ['F1','F2'].includes(event.key) || (event.ctrlKey || event.metaKey) && ['Comma','Period'].includes(event.code);
                 if(this.ctKeyboardOverlayOpen()){
-                    if(['F1','F2'].includes(event.key) || (event.ctrlKey || event.metaKey)
-                        && (event.key.toLowerCase()==='s' || ['Comma','Period'].includes(event.code)))event.preventDefault();
+                    if(editorShortcut)event.preventDefault();
                     return;
                 }
                 if(this.ctHistoryViewer){
                     if(event.key==='Escape'){event.preventDefault();this.ctCloseHistoryViewer();}
-                    else if(['F1','F2'].includes(event.key) || ((event.ctrlKey || event.metaKey) && (event.key.toLowerCase()==='s' || ['Comma','Period'].includes(event.code))))event.preventDefault();
+                    else if(editorShortcut)event.preventDefault();
                     return;
                 }
                 if(event.ctrlKey && event.code===(this.filterShortcutCtrlD?'KeyD':'KeyF')){
                     event.preventDefault();if(this.ctEditor || event.target?.closest?.('.ctTools'))this.focusSidebarFilterInput?.();else this.$refs.ctSearchInput?.focus();return;
                 }
-                if(event.target?.closest?.('.ctTools')){if(['F1','F2'].includes(event.key) || (event.ctrlKey || event.metaKey) && (event.key.toLowerCase()==='s' || ['Comma','Period'].includes(event.code)))event.preventDefault();return;}
+                if(event.target?.closest?.('.ctTools')){if(editorShortcut)event.preventDefault();return;}
                 if(['F1','F2'].includes(event.key) || event.ctrlKey && ['Comma','Period'].includes(event.code)){
                     event.preventDefault();await this.ctSaveAndNavigate(event.key==='F1' || event.code==='Comma');
                 }
-                else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+                else if (save) {
                     event.preventDefault();if(this.ctEditor){if(this.autoOpenNextFile)await this.ctSaveAndNavigate(false,{saveUnchanged:true});else await this.ctSave(true);}
                     else if(this.ctInlineUnitVisible())await this.ctSave();else await this.ctDownload();
                 }

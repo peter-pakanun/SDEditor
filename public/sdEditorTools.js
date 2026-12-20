@@ -100,8 +100,9 @@
                 this._sdSelection=null;const edit=root.SDText.format(value,field.target.english,start,end,style);return edit&&this.sdInsert(field,edit.text,{start:edit.start,end:edit.end,offset:edit.offset,selectionEnd:edit.text.length-(edit.offset?2:0)});},
             sdKeydown(event,field,source=false){
                 if(event.isComposing||event.keyCode===229)return false;
-                if(event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.shiftKey&&['b','i','u'].includes(event.key.toLowerCase())){
-                    event.preventDefault();event.stopPropagation();if(!source)this.sdFormat(field,event.key.toLowerCase());return true;}
+                const style=root.EditorSession.formattingShortcut(event);
+                if(style){
+                    event.preventDefault();event.stopPropagation();if(!source)this.sdFormat(field,style);return true;}
                 if(!source&&this.mtlShortcut!=='disabled'&&event.code==='F8'&&!event.shiftKey&&!event.metaKey
                     &&(this.mtlShortcut==='f8'&&!event.ctrlKey&&!event.altKey||this.mtlShortcut==='ctrl-alt-f8'&&event.ctrlKey&&event.altKey)){
                     if(!this.sdMtlVisible)return false;event.preventDefault();event.stopPropagation();this.sdGenerate(field);return true;}

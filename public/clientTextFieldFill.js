@@ -170,12 +170,10 @@
                 });
                 return true;
             },
-            ctBulkUndoKey(event){
-                if(!this.ctBulkSession || !event.target?.closest?.('.ctCellFill,[data-ct-bulk-field]:not([data-ct-source-selection])')
-                    || !(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing)return false;
-                const code=event.code,key=event.key.toLowerCase(),z=code==='KeyZ' || key==='z',y=code==='KeyY' || key==='y';
-                if(!z && (!y || event.shiftKey))return false;
-                if(!this.ctBulkUndoStep(y || event.shiftKey))return false;
+            ctBulkUndoKey(event,key){
+                if(!this.ctBulkSession || !event.target?.closest?.('.ctCellFill,[data-ct-bulk-field]:not([data-ct-source-selection])'))return false;
+                if(key!=='z' && (key!=='y' || event.shiftKey))return false;
+                if(!this.ctBulkUndoStep(key==='y' || event.shiftKey))return false;
                 event.preventDefault();event.stopPropagation();return true;
             },
             ctBulkCopyValues(session){
@@ -338,9 +336,8 @@
                 this.ctDirectChange(next);this.ctBulkCancel();this.ctCloseCompletion();this.ctDirectSelection=raw(session);
                 if(focus?.isConnected)focus.focus({preventScroll:true});
             },
-            ctDirectKey(event){
-                const key=event.key?.toLowerCase(),mod=event.ctrlKey || event.metaKey;
-                if(event.defaultPrevented || !mod || event.altKey || event.isComposing || this.ctKeyboardOverlayOpen() || this.ctHistoryViewer)return false;
+            ctDirectKey(event,key){
+                if(!key || this.ctHistoryViewer)return false;
                 const target=event.target,inline=target?.closest?.('textarea[data-ct-target]'),input=target?.closest?.('input,textarea,select,[contenteditable=true]');
                 const handle=target?.closest?.('[data-ct-bulk-field]:not([data-ct-source-selection])'),selection=this.ctDirectSelection;
                 if(key==='c' && !event.shiftKey && handle && selection && this.ctBulkMarked(handle.closest('tr[data-unit-id]')?.dataset.unitId,handle.dataset.ctBulkField)){
@@ -603,7 +600,8 @@
             },
             ctBulkKey(event){
                 if(event.defaultPrevented || event.isComposing || event.keyCode===229 || this.ctKeyboardOverlayOpen())return false;
-                if(this.ctBulkUndoKey(event))return true;
+                const key=(event.ctrlKey || event.metaKey) && !event.altKey ? root.EditorSession.shortcutKey(event) : '';
+                if(this.ctBulkUndoKey(event,key))return true;
                 if(event.key==='Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey){
                     if(this.ctHistoryViewer || this.ctCompletion)return false;
                     const editor=this.$refs?.ctBulkEditor;
@@ -617,9 +615,9 @@
                         return true;
                     }
                 }
-                if(this.ctDirectKey(event))return true;
+                if(this.ctDirectKey(event,key))return true;
                 if(this.ctBulkSources && event.target?.closest?.('[data-ct-source-selection]')){
-                    if((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.code==='KeyC' || event.key.toLowerCase()==='c')){
+                    if(key==='c' && !event.shiftKey){
                         const session=this.ctBulkSources;
                         if(session.scope===this.ctBulkScopeKey && session.view===this.ctBulkView && session.owner===this.ctBulkOwner){
                             event.preventDefault();event.stopPropagation();
@@ -627,7 +625,7 @@
                         }
                         return true;
                     }
-                    if((event.metaKey || event.ctrlKey) && ['s','v'].includes(event.key.toLowerCase()))event.preventDefault();
+                    if(key==='s' || key==='v')event.preventDefault();
                     return true;
                 }
                 if(!this.ctBulkSession)return false;
@@ -641,7 +639,7 @@
                     event.preventDefault();event.stopPropagation();this.ctBulkFull=!this.ctBulkFull;
                     this.$nextTick(()=>this.$refs.ctBulkEditor?.focus());return true;
                 }
-                if((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='s' && !event.shiftKey){
+                if(key==='s' && !event.shiftKey){
                     event.preventDefault();event.stopPropagation();this.ctSave(false,{bulk:true});return true;
                 }
                 if(event.target?.closest('.ctCellFill')){

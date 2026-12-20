@@ -127,7 +127,7 @@
       },
       handleKeydown: function (event) {
         if (event.isComposing || event.keyCode === 229) return;
-        if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === 's') {
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.code === 'KeyS' || String(event.key).toLowerCase() === 's')) {
           event.preventDefault();
           return;
         }

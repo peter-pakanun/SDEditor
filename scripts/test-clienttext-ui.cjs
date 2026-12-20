@@ -1670,7 +1670,7 @@ for(const full of [false,true])test('Shared Dictionary history blocks underlying
     for(const name of ['ctSave','ctSaveAndNavigate','ctDownload','ctNavigate','ctCloseEditor','ctCloseInline','ctCloseHistoryViewer'])
         app[name]=async()=>calls.push(name);
     app.ctCompletion={fieldId:field.id,items:[{value:'[Retained]'}]};const completion=app.ctCompletion;
-    for(const [key,flags] of [['s',{ctrlKey:true,code:'KeyS'}],['s',{metaKey:true,code:'KeyS'}],['F1',{}],['F2',{}],
+    for(const [key,flags] of [['ห',{ctrlKey:true,code:'KeyS'}],['s',{metaKey:true,code:'KeyS'}],['F1',{}],['F2',{}],
         [',',{ctrlKey:true,code:'Comma'}],['.',{ctrlKey:true,code:'Period'}]]){
         const keypress=event(field,key,flags);await app.ctKey(keypress);assert.equal(keypress.defaultPrevented,true);
     }
@@ -1737,6 +1737,30 @@ for(const overlay of ['settingsDialogVisible','cloudHistoryVisible'])test('defer
         app[overlay]=false;app.ctFlushDraft=async()=>true;app.ctFlushCommentDraft=async()=>{};app.$nextTick=async()=>{};
         assert.equal(await (full?app.ctCloseEditor():app.ctCloseInline()),true,'close can be retried after the overlay closes');assert.equal(app._ctCloseRun,null);
     }
+});
+
+test('ClientText multi-cell editing uses localized shortcuts for save, copy and undo without intercepting AltGr',()=>{
+    const {window}=harness(),calls=[];
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../public/clientTextFieldFill.js'),'utf8'),{window});
+    const app={...window.ClientTextFieldFill.mixin.methods,ctBulkSession:{},ctKeyboardOverlayOpen:()=>false,
+        ctSave:(_,options)=>calls.push(options?.bulk?'fill':'direct'),ctBulkWriteCopy:()=>calls.push('copy'),
+        ctBulkUndoStep:redo=>{calls.push(redo?'redo':'undo');return true;}};
+    const target={closest:selector=>selector.startsWith('.ctCellFill')?target:null};
+    function press(key,code,flags={}){
+        const event={ctrlKey:true,key,code,target,preventDefault(){this.defaultPrevented=true;},stopPropagation(){},...flags};
+        app.ctBulkKey(event);return !!event.defaultPrevented;
+    }
+    assert.equal(press('ห','KeyS',{altKey:true}),false);
+    assert.equal(press('ห','KeyS'),true);
+    assert.equal(press('ผ','KeyZ'),true);
+    assert.equal(press('ั','KeyY'),true);
+    assert.equal(press('z','KeyY'),true,'QWERTZ uses the printed Z for undo');
+    app.ctBulkSession=null;app.ctDirectPending=true;
+    assert.equal(press('ы','KeyS'),true);
+    app.ctDirectPending=false;app.ctDirectSelection={};app.ctBulkMarked=()=>true;
+    const handle={dataset:{ctBulkField:'name'},closest:selector=>selector.startsWith('[data-ct-bulk-field]')?handle:null};
+    assert.equal(press('แ','KeyC',{target:handle}),true);
+    assert.deepEqual(calls,['fill','undo','redo','undo','direct','copy']);
 });
 
 for(const full of [false,true])test(`Escape closes the ${full?'full':'inline'} editor before clearing recently pasted cells`,async()=>{
@@ -3185,7 +3209,7 @@ test('SD-style keyboard aliases route F1/F2, full Ctrl+S, inline staging and tab
     assert.deepEqual(calls.splice(0),[['navigate',false],['navigate',true],['navigate',false],['navigate',true]]);
     app.autoOpenNextFile=true;await press('s','KeyS',true);assert.equal(calls[0][0],'navigate');assert.equal(calls[0][2].saveUnchanged,true);calls.length=0;
     app.autoOpenNextFile=false;await press('s','KeyS',true);assert.deepEqual(calls.splice(0),[['save',true]]);
-    app.ctEditor=false;app.inlineEditor=true;await press('s','KeyS',true);assert.deepEqual(calls.splice(0),[['save',false]]);
+    app.ctEditor=false;app.inlineEditor=true;await press('ห','KeyS',true);assert.deepEqual(calls.splice(0),[['save',false]]);
     app.inlineEditor=false;await press('s','KeyS',true);assert.deepEqual(calls.splice(0),[['download']]);
 });
 
@@ -4006,7 +4030,7 @@ test('ClientText scanner keeps shared modal progress and completed results when 
     app.ctCloseScanDialog();app.ctScanDialogClosed();assert.equal(dialog.open,false);assert.equal(app.ctScanRunning,true);assert.equal(returnFocus.focusCalls.length,1);
     assert.equal(app.ctOpenScanDialog(),true);pending.resolve();assert.equal(await scanning,true);assert.equal(app.ctScanDone,true);assert.ok(heading.count);
     app.ctCloseScanDialog();app.ctOpenScanDialog();assert.equal(app.ctScanDone,true);assert.equal(app.ctScanProcessed,1);
-    const event={ctrlKey:true,code:'KeyS',preventDefault(){this.prevented=true;}};app.ctScanDialogKeydown(event);assert.equal(event.prevented,true);
+    const event={ctrlKey:true,code:'KeyS',preventDefault(){this.prevented=true;}};app.ctDiagnosticScanController.diagnosticScanDialogKeydown(event);assert.equal(event.prevented,true);
     app.ctCloseScanDialog(false);app.ctScanDialogClosed();assert.equal(returnFocus.focusCalls.length,1,'Open record does not restore the old focus');
 });
 test('ClientText Stop discards partial output without aborting workspace requests and a second scan can complete',async()=>{
@@ -5061,6 +5085,20 @@ function formattingHarness(text) {
     const shortcut=style=>app.ctTargetKeydown(field,{key:style,ctrlKey:true,target:input,preventDefault(){this.defaultPrevented=true;},stopPropagation(){}});
     return {...h,field,input,controller,select,shortcut};
 }
+
+test('ClientText formatting shortcuts toggle Thai text with a non-Latin layout even with Ctrl+I completion enabled',()=>{
+    const {app,field,input,select}=formattingHarness('ไทย');
+    app.autocompleteShortcut='ctrl-i';
+    for(const [style,key] of [['b','ิ'],['i','ร'],['u','г']]){
+        select(0,input.value.length);
+        for(const expected of ['<'+style+'>{ไทย}','ไทย']){
+            const event={key,code:'Key'+style.toUpperCase(),ctrlKey:true,target:input,preventDefault(){this.defaultPrevented=true;}};
+            app.ctTargetKeydown(field,event);
+            assert.equal(event.defaultPrevented,true);assert.equal(app.ctValues[field.id],expected);
+            assert.equal(input.value.slice(input.selectionStart,input.selectionEnd),'ไทย');
+        }
+    }
+});
 
 test('caret-aware style buttons unwrap the affected text, retain other nested tags, and reapply with all three shortcuts',()=>{
     for(const style of ['b','i','u']){

@@ -541,6 +541,8 @@ See the [Translation Memory Guide](translation_memory.md) for matching, game sco
 
 ## Keyboard Shortcuts
 
+In both StatDescription and ClientText, you can keep a Thai, Russian or other non-Latin layout active. For example, hold **Ctrl** and press the key in the English **B** position to toggle bold. In translation fields, **Ctrl+I** takes priority over the optional autocomplete binding.
+
 ### Global Shortcuts
 ```
 | Shortcut          | Action                                        |
@@ -555,7 +557,8 @@ See the [Translation Memory Guide](translation_memory.md) for matching, game sco
 ```
 | Shortcut           | Action                                       |
 |--------------------|----------------------------------------------|
-| Ctrl + Space (default), Ctrl + I (optional), or literal [ | Open Autocomplete Popup |
+| Ctrl + B / I / U   | Toggle bold, italic or underline             |
+| Ctrl + Space (default) or literal [ | Open Autocomplete Popup    |
 | Ctrl + S           | Save; open next file when enabled in settings |
 | Ctrl + Up / Down   | Previous / next file from the table or inline translation text |
 | Tab / Shift + Tab  | Next / previous translation field, continuing across files (inline only) |

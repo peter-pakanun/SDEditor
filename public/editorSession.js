@@ -222,8 +222,9 @@
       scroll(event){const overlay=event.target.parentElement?.querySelector?.('.HLter'),content=overlay?.querySelector?.('.editorHighlightContent') || overlay;
         if(content)content.style.transform='translate('+(-event.target.scrollLeft)+'px, '+(-event.target.scrollTop)+'px)';},
       paste(event){const text=event.clipboardData?.getData?.('text/plain');if(!valid() || source || typeof text!=='string')return;event.preventDefault();insert(host,field,text,{input:event.target});},
-      altKeyup(event){if(!valid() || !event.altKey || event.ctrlKey || event.metaKey || !/^[0-9]$/.test(event.key))return;
-        const tokens=ranges(host,field,String(field.source ?? ''),true),range=tokens[(Number(event.key)||10)-1];if(range)insert(host,field,range.replace || range.value,{input:event.target,caretOffset:range.caretOffset});},
+      altKeyup(event){if(!valid() || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)return;
+        const digit=shortcutKey(event);if(!/^[0-9]$/.test(digit))return;
+        const tokens=ranges(host,field,String(field.source ?? ''),true),range=tokens[(Number(digit)||10)-1];if(range)insert(host,field,range.replace || range.value,{input:event.target,caretOffset:range.caretOffset});},
       sourceClick(event){if(!valid())return;const span=event.target?.closest?.('[data-ct-hl]'),range=list()[Number(span?.dataset.ctHl)];if(!span || !range)return;
         if(event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey){host.ctOpenHighlightDictionary?.(field,range);return;}
         if(event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey){host.editorClipboard=range.value;root.navigator?.clipboard?.writeText?.(range.value).catch?.(()=>{});return;}
@@ -238,6 +239,20 @@
       hideTooltip(){host.hideTooltip?.();}};
     controller.commitInput=controller.input;
     return controller;
+  }
+  function shortcutKey(event) {
+    if(event.defaultPrevented || event.isComposing || event.keyCode===229 || event.target?.composing)return '';
+    // Keep remapped Latin shortcuts (e.g. QWERTZ undo/redo). Fall back to
+    // the physical key when the layout produces a different script or symbol.
+    if(/^[a-z0-9]$/i.test(event.key))return event.key.toLowerCase();
+    if(/^Key[A-Z]$/.test(event.code))return event.code[3].toLowerCase();
+    if(/^Digit[0-9]$/.test(event.code))return event.code[5];
+    return '';
+  }
+  function formattingShortcut(event) {
+    if(!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)return null;
+    const key=shortcutKey(event);
+    return ['b','i','u'].includes(key) ? key : null;
   }
   function memoryKeydown(controller,event) {
     if(event.defaultPrevented || event.isComposing || event.keyCode===229)return;
@@ -406,5 +421,5 @@
       toolsVisible:this.sharedEditorToolsMounted && (this.ctEditor || this.editorVisible || this.inlineSidebarVisible),tool:this.ctActive?this.ctTool:this.sideTab,
       version:this.ctActive ? this.ctWorkspace?.metadata?.version || this.ctWorkspace?.version : this.managedActiveVersion,group:this.activeContentGroup};},
   }};
-  return {mixin,context,key,create,fieldController,formatAdapter,renderRanges,renderAnnotatedRanges,diagnosticPresentation,missingTagLabels,ranges,insert,preserveRawEdit,applyRawInput,rawOffset,escape,memoryKeydown,dispatchShortcut,attentionCandidates};
+  return {mixin,context,key,create,fieldController,formatAdapter,renderRanges,renderAnnotatedRanges,diagnosticPresentation,missingTagLabels,ranges,insert,preserveRawEdit,applyRawInput,rawOffset,escape,shortcutKey,formattingShortcut,memoryKeydown,dispatchShortcut,attentionCandidates};
 });

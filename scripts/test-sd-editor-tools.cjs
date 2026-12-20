@@ -3,9 +3,28 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 const root={SDText:require('../public/sdText.js'),ClientTextState:require('../public/clientTextState.js'),ClientTextMtlState:require('../public/clientTextMtlState.js'),ClientTextMtlUI:require('../public/clientTextMtlUi.js')};
+root.EditorSession=require('../public/editorSession.js');
 vm.runInNewContext(fs.readFileSync(require.resolve('../public/sdEditorTools.js'),'utf8'),{window:root});
 const methods=root.SDEditorTools.mixin.methods;
 root.StatDescCodec=require('../public/statDescCodec.js');root.crypto=require('node:crypto').webcrypto;
+
+test('SD formatting shortcuts work on Thai and Cyrillic layouts without consuming typing or IME input',()=>{
+  const field={index:1,column:0},styles=[],host={sdFormat(target,style){assert.equal(target,field);styles.push(style);}};
+  function press(overrides,source=false){
+    const event={ctrlKey:true,code:'KeyB',key:'ิ',preventDefault(){this.defaultPrevented=true;},stopPropagation(){this.stopped=true;},...overrides};
+    const handled=methods.sdKeydown.call(host,event,field,source);
+    assert.equal(!!event.defaultPrevented,handled);assert.equal(!!event.stopped,handled);return handled;
+  }
+  assert.equal(press({}),true);
+  assert.equal(press({code:'KeyI',key:'ш'}),true);
+  assert.equal(press({code:'KeyU',key:'ี'}),true);
+  assert.equal(press({code:'',key:'B'}),true);
+  assert.equal(press({},true),true);
+  for(const flags of [{ctrlKey:false},{altKey:true},{metaKey:true},{shiftKey:true},{isComposing:true},{keyCode:229},{target:{composing:true}},{key:'x'}]){
+    assert.equal(press(flags),false);
+  }
+  assert.deepEqual(styles,['b','i','u','b']);
+});
 
 test('SD Use English never overwrites translated drafts, DNT, IME or unresolved review buffers',()=>{
   const disabled=root.SDEditorTools.mixin.computed.sdEnglishIntentDisabledReason;

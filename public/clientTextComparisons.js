@@ -278,9 +278,8 @@
                 return root.EditorSession.insert(this, field, replacement, { input: selection.input, raw: true, start: a, end: b, caretOffset: offset, selectionEndOffset: selectionEnd, historySelection: true });
             },
             ctFormattingKeydown(event) {
-                const style = String(event.key || '').toLowerCase(), id = event.target?.dataset?.ctTarget;
-                if (event.defaultPrevented || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !['b','i','u'].includes(style)
-                    || event.isComposing || event.keyCode === 229 || event.target.composing) return false;
+                const style = root.EditorSession.formattingShortcut(event), id = event.target?.dataset?.ctTarget;
+                if (!style) return false;
                 if(event.target?.dataset?.ctSource){event.preventDefault();event.stopPropagation?.();return true;}
                 if(!id)return false;
                 const field = this.ctCurrentUnit?.fields.find(value => value.id === id);

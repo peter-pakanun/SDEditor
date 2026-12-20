@@ -419,6 +419,14 @@ test('native coalesced Undo retains multiline CRLF checkpoints beyond the ordina
     h.input.value=replacement.replace(/\r\n/g,'\n');control.commitInput({target:h.input,inputType:'historyRedo'});
     assert.equal(h.host.ctValues.text,replacement);
 });
+test('Alt+number inserts highlights on non-Latin layouts and ignores AltGr and composition',()=>{
+    const {session,host,field,input}=harness('', 'Damage {0} and {1}'),control=session.fieldController(host,field);
+    const event={target:input,altKey:true,code:'Digit1',key:'ๅ'};
+    for(const flags of [{ctrlKey:true},{isComposing:true},{keyCode:229},{shiftKey:true}])control.altKeyup({...event,...flags});
+    assert.equal(host.ctValues.text,'');
+    control.altKeyup(event);assert.equal(host.ctValues.text,'{0}');
+});
+
 test('source modifier actions follow SD insert, copy and Dictionary navigation using exact raw token ranges',async()=>{
     const {session,host,field,calls,copied}=harness('', 'Fire [ColdDamage|Cold] {0}');
     host.ctDictionaryPack={units:[{key:field.id,english:field.source,HLs:[{rawStart:0,rawEnd:4,dictId:'fire',replace:'ไฟ',dictDefFind:'Fire'}]}]};

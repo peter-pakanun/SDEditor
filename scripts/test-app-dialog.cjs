@@ -137,11 +137,13 @@ test('Ctrl and Cmd Save stay inside the dialog without submitting or opening bro
   let settled = false;
   const answer = h.service.confirm('Delete this entry?', { danger: true }).then(value => { settled = true; return value; });
   await tick();
-  for (const fields of [{ ctrlKey: true, key: 's' }, { metaKey: true, key: 'S' }]) {
+  for (const fields of [{ ctrlKey: true, key: 's' }, { metaKey: true, key: 'S' }, { ctrlKey: true, key: 'ห', code: 'KeyS' }]) {
     const event = keyEvent(fields.key, { ...fields, target: h.app.$refs.cancelButton });
     h.app.handleKeydown(event); await tick();
     assert.equal(event.defaultPrevented, true); assert.equal(h.dialog.open, true); assert.equal(settled, false);
   }
+  const altGr = keyEvent('ś', { ctrlKey: true, altKey: true, code: 'KeyS' });
+  h.app.handleKeydown(altGr); assert.equal(altGr.defaultPrevented, false);
   h.app.cancel(); assert.equal(await answer, false);
 });
 
